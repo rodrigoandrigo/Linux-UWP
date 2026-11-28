@@ -1,0 +1,130 @@
+Keep the host's interrupt table while bringing a guest up.
+
+The host installs an IDT whose every vector lands on a stub that records what
+happened and hands control back, on an IST stack so even a destroyed stack
+pointer is survivable. The kernel replacing it during early boot removes the
+only thing able to report a fault, at exactly the point where faults are
+expected -- and a fault whose handler is not ready is a double fault, then a
+triple fault, which resets the machine the guest is a process inside.
+
+Gated on co_colinux_guest, which the host sets before the guest runs, so a
+kernel booted on real hardware is unaffected.
+
+A guest that actually works will want its own traps eventually. That decision
+belongs after the kernel can survive taking one.
+
+Four of the five sites are in idt.c and none of them is the first to run.
+head_64.S calls early_setup_idt about twenty-five instructions after the host
+hands control over -- before start_kernel, let alone setup_arch -- and that one
+load is enough to take the host's debug trap away. Single-stepping is the only
+bound on a guest running with interrupts disabled, so losing it does not
+produce a fault to report: the guest never comes back, the host's ioctl never
+returns, and the machine stops dead with no bugcheck, no dump and no reset.
+That is the difference between a diagnosis and a power button.
+
+--- a/arch/x86/kernel/head64.c
++++ b/arch/x86/kernel/head64.c
+@@ -18,6 +18,7 @@
+ #include <linux/memblock.h>
+ #include <linux/cc_platform.h>
+ #include <linux/pgtable.h>
++#include <linux/console.h>	/* co_colinux_guest */
+
+ #include <asm/asm.h>
+ #include <asm/page_64.h>
+@@ -313,6 +314,27 @@
+ void early_setup_idt(void)
+ {
+ 	void *handler = NULL;
++
++	/*
++	 * The first IDT load a cooperative guest reaches, and the one that
++	 * matters most.
++	 *
++	 * idt.c has four of these and all four are already skipped, but none of
++	 * them runs this early: head_64.S calls here about twenty-five
++	 * instructions after the host hands control over, long before
++	 * start_kernel. Letting it through replaces the host's stubs with the
++	 * bringup table, and with them goes the debug trap the host is using to
++	 * single-step the guest -- which is the only bound on a guest running
++	 * with interrupts disabled. The guest then runs away inside the host's
++	 * ioctl and the machine stops responding entirely: no bugcheck, no
++	 * dump, no reset, power button.
++	 *
++	 * So the host's table stays. Every exception the early kernel takes is
++	 * still reported, and stepping still ends the guest's turn.
++	 */
++	if (co_colinux_guest)
++		return;
+
+ 	if (IS_ENABLED(CONFIG_AMD_MEM_ENCRYPT)) {
+ 		setup_ghcb();
+
+--- a/arch/x86/kernel/idt.c
++++ b/arch/x86/kernel/idt.c
+@@ -3,6 +3,7 @@
+  * Interrupt descriptor table related code
+  */
+ #include <linux/interrupt.h>
++#include <linux/console.h>	/* co_colinux_guest */
+ 
+ #include <asm/cpu_entry_area.h>
+ #include <asm/set_memory.h>
+@@ -222,8 +223,27 @@
+  * before cpu_init() is invoked and sets up TSS. The IST variants are
+  * installed after that.
+  */
++/*
++ * Cooperative Linux keeps the host's interrupt table.
++ *
++ * The host installs an IDT whose every vector lands on a stub that records what
++ * happened and hands control back, on an IST stack so that even a destroyed
++ * stack pointer is survivable. Replacing it with the kernel's own during early
++ * boot removes the only thing able to report a fault, at exactly the point
++ * where faults are expected -- and a fault whose handler is not ready is a
++ * double fault, and then a triple fault, which resets the machine the guest is
++ * a process inside.
++ *
++ * So while bringing a guest up, these are left alone. The kernel runs on the
++ * host's stubs, every exception is reported, and nothing can escalate. A guest
++ * that is actually working will want its own traps eventually; that is a later
++ * decision, and it belongs after the kernel can survive taking one.
++ */
+ void __init idt_setup_early_traps(void)
+ {
++	if (co_colinux_guest)
++		return;
++
+ 	idt_setup_from_table(idt_table, early_idts, ARRAY_SIZE(early_idts),
+ 			     true);
+ 	load_idt(&idt_descr);
+@@ -234,6 +254,9 @@
+  */
+ void __init idt_setup_traps(void)
+ {
++	if (co_colinux_guest)
++		return;
++
+ 	idt_setup_from_table(idt_table, def_idts, ARRAY_SIZE(def_idts), true);
+ 
+ 	if (ia32_enabled())
+@@ -263,6 +286,9 @@
+  */
+ void __init idt_setup_early_pf(void)
+ {
++	if (co_colinux_guest)
++		return;
++
+ 	idt_setup_from_table(idt_table, early_pf_idts,
+ 			     ARRAY_SIZE(early_pf_idts), true);
+ }
+@@ -293,6 +319,9 @@
+  */
+ void __init idt_setup_apic_and_irq_gates(void)
+ {
++	if (co_colinux_guest)
++		return;
++
+ 	int i = FIRST_EXTERNAL_VECTOR;
+ 	void *entry;
+ 

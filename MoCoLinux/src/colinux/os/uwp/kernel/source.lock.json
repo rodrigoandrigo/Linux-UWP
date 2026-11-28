@@ -1,0 +1,8 @@
+{
+  "repository": "https://github.com/lkl/linux",
+  "revision": "d0f76a77e8c2ca68bd7d96190b8da09040eab072",
+  "linux_version": "6.12.0",
+  "archive_sha256": "ef6e5b7cd66c023bc16193013fdacbc1285b9eb86df864b8c6cefe0ad4e0e168",
+  "architecture": "lkl",
+  "status": "experimental kernel build base; not integrated with MoCoLinux 7.1.5"
+}

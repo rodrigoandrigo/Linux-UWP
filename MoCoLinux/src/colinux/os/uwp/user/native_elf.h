@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#pragma once
+#include "user_devices.h"
+namespace moco { namespace uwp {
+class UserSyscallBackend;
+struct NativeElfResult {
+    std::int64_t status = -38;
+    std::uint32_t hostError = 0, faultCode = 0, exitCode = 0;
+    std::uint64_t syscallCount = 0;
+    std::uint64_t resumeCount = 0;
+    std::uint64_t yieldCount = 0;
+    std::uint64_t tlsRecoveries = 0;
+    std::uint64_t execCount = 0;
+    std::uint64_t faultInstruction = 0, faultAddress = 0;
+    std::uint64_t faultExpectedFs = 0, faultObservedFs = 0;
+    bool execRequested = false;
+    std::uint32_t terminationSignal = 0;
+};
+struct NativeElfArguments {
+    std::vector<std::string> argv{"native-smoke"}, environment;
+};
+// EXPERIMENTAL, trusted profiled programs only. Cooperative native processes use
+// one dedicated Windows thread with an 8 MiB guest stack. Not a sandbox or Linux kernel. syscallSites must be
+// exact instruction addresses from the matching linked image, never a scan.
+NativeElfResult RunTrustedStaticElf(const void* bytes, std::size_t size,
+    const std::uint64_t* syscallSites, std::size_t siteCount, UserDevices& devices, UserSyscallBackend* backend = nullptr,
+    const NativeElfArguments* arguments = nullptr);
+} }

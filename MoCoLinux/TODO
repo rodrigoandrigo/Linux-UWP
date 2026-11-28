@@ -1,0 +1,911 @@
+ * Build system
+   * MinGW32 GCC > 4.1.2 will crash on loading linux.sys, because object divdi3
+     contains debug symbols (.debug_line, .debug_ranges) in relocation tables.
+
+ * Kernel:
+   * Merge coLinux kernel patch with official kernels paravirt_ops.
+     "lguest" in kernel code is a good start point.
+   * SSE/MMX support is disabled by bits X86_FEATURE_XMM/MMX in cpu caps.
+     Problem is, that inside usage of sse/mmx registers we can not allow
+     an OS switch, example for page allocations. This ends with an endless
+     FPU fault, see bug#2524658.
+
+ * COFB:
+   * Merge with covideo.
+   * Implement mouse handling X module, ref. vbmouse in vbox.
+   * Make screen scroll working.
+   * Test linux host cofb.
+   * Copy from X window then paste to host.
+   * Seamless window ref. vbox addon
+
+ * Direct GPU presentation:
+   * DONE 2026-08-09: CoPresent R2 replaces the frame copy with a versioned,
+     fenced metadata service. The guest broker PRIME-imports dma-bufs and
+     publishes resource IDs through an 8 KiB pinned ring; cogpu samples the
+     texture virglrenderer already owns in a child of the stock VcXsrv window.
+     No finished pixels cross the cooperative boundary. The matched host,
+     broker and protocol sources are in-tree.
+   * DONE 2026-08-09: ordinary 64-bit GLX applications now consume Mesa's
+     normal DRI3 provider. The matched libGL/Gallium pair opens renderD128,
+     keeps Mesa's DRI images, buffer queue and native fences, and replaces only
+     the X-server dma-buf/Present handoff with CoPresent. Unmodified glxinfo,
+     glxgears and glxspheres64 report direct virgl and process maps contain no
+     VirtualGL library. The official Mesa 26.1.6 tarball is checksum-pinned,
+     its complete zero-fuzz delta is patch/mesa-26.1.6/moco-copresent.diff,
+     and build, selection and rollback are scripted in doc/building-copresent.
+   * NEXT: make presentation approach native speed. The correctness-first path
+     currently permits one frame in flight: the host samples, calls glFinish
+     and SwapBuffers, returns RELEASE, and only then does the client continue.
+     Replace glFinish with host GL fences, retire RELEASE asynchronously, and
+     let Mesa's buffer queue keep two or three frames in flight. Instrument
+     guest-fence wait, virgl work, presentation fence and SwapBuffers time.
+   * LAST for the 64-bit GLX track: package the matched libGL/Gallium pair and
+     broker in the rootfs and installer, after the optimized path passes resize,
+     broker-restart and soak tests. Do not make the development selector the
+     release default before then.
+   * Direct server-side DRI3 queries, EGL/browser behavior, 32-bit Mesa and
+     Steam Runtime import remain later coverage. Venus/Vulkan/Proton is a
+     separate project and must not be inferred from virgl OpenGL.
+
+ * Consoles:
+   * Focus change handling.
+     If a key is pressed and only released after changing window focus, it
+     will stay pressed forever until it is pressed/released again.
+     This can be solved by handling FOCUS_EVENT in the input loop (just
+     release all pressed keys, like in the FLTK code).
+   * Some more accurate console shortcuts handling.
+     I'm not exactly sure of what needs to be done here, but I think we can
+     solve it by using the modifier flags in the key input record.
+   * Either support multiple consoles or stop the second from attaching
+     (probably the latter first). Any console can attach now, broking the
+     first one (and all others, off course).
+   * Make the console resizable.
+   * Implement backlog in NT consoles (shift+PgUp). I think it can be easy to
+     do in the NT console, as the OS already gives us a screen buffer.
+   * Implement setfont in the FLTK console (use the kernel fonts). Needs
+     refactoring and maybe some hard work.
+
+ * Installer:
+   * Instruct the user to install Python for Windows, wxPython, and Python 
+     Win32 extensions (or use py2exe).
+   * The installer should add have an option to launch the configurator 
+     when the installation finishes. 
+
+ * Configurator:
+   * Finish implementation of editing configuration files.
+   * On the place block devices are configured, add the ability to 
+     download the images from sourceforge.
+   * On the place where network devices are configured, the configurator
+     will enumerate either currently installed network adapter and TAP
+     devices. More user friendliness could be added there to support the
+     installation of one or more TAP devices.
+   * Add nice wizards for the newbies.
+
+ * Operating system ports:
+   * Create build environment, driver and daemons for 64 bit Windows.
+   * Upgrade Linux as host for more recent kernels, and for 64 bit.
+   * Continue OSX port.
+
+ * Miscellaneous enhancements and fixes:
+   * Lack of entropy - empty /dev/random
+   * Make coLinux work on Windows NT 4 SP*.
+   * SMP follow-ups: validate three or more guest processors, one-shot/NO_HZ
+     clock events, and long-duration desktop/Steam soaking. The two-vCPU path
+     is working and benchmarked; see the SMP milestone below and README.md.
+   * The first search path for files specified in the XML, such as in 
+     <image path="vmlinux" /> or block devices, should be in the directory 
+     that contains the XML file.
+   * Revise the argument parsing of the executables other than daemon, i.e,
+     use the framework that the daemon uses.
+   * Support to shutdown/suspend/resume (just!) coLinux so it becomes
+     transportable between hosts.
+   * Import features from UML
+
+ * conet: 
+   * To fix: If the host connection is lost and returned, colinux-daemon will
+     not automatically return conet.
+   * Possibly WinPCAP related, but a fix for support of wireless networks
+     would be great.
+   * Possibly WinPCAP related, compatibility with IPv6: IPv6 can be
+     obtained but setting the IPv6 host address based on routeradvertisements
+     is not working fine (I can see IPv6 traffic though in coLinux).
+
+ * Root file system images: 
+   * Post more images on SourceForge. Send me URLs of ready images. I will
+     not accept images that are tied to specific coLinux releases.
+
+ * Odd things to investigate:
+   * Some iptables functionality not working? (see ML)
+   * Spurious 'Floating Point Exception' with an athlon optimised vmlinux.
+
+ * Guest kernel config:
+   * CONFIG_SECURITY_LANDLOCK is on as of 2026-08-02 and pacman no longer needs
+     --disable-sandbox. It cost two symbols -- SECURITY_LANDLOCK and the
+     SECURITY_PATH it depends on -- and CONFIG_LSM already listed landlock
+     first, so nothing else had to change. The guest says "landlock: Up and
+     running." at boot and `pacman -Sy` returns 0 with the alpm sandbox active.
+     Note that /sys/kernel/security does not exist in this guest, so the usual
+     way of checking (cat /sys/kernel/security/lsm) reports nothing and looks
+     like failure; securityfs is simply not mounted. The dmesg line is the
+     check.
+   * DONE 2026-08-07: the guest .config is in the tree, as
+     conf/linux-7.1.5-config (the shipped uniprocessor build) and
+     conf/linux-7.1.5-smp-config (SMP rung S2). Every option this port depends
+     on -- KASAN off because the host's allocation lands in Linux's shadow
+     region, RANDOMIZE_MEMORY off because the KASLR span encloses our window,
+     DEBUG_ENTRY off because it ud2's on the real IF this design keeps set,
+     SECURITY_LANDLOCK on -- was a decision made once and recorded nowhere a
+     rebuild would find it. The two configs differ in 81 options, all of them
+     SMP infrastructure; diffing them is how you see what SMP=y actually
+     brings in.
+   * DONE with fragmented RAM: the host's 4 KB direct-map leaves now carry NX,
+     as do the fixed p2m/m2p data mappings. Recheck the page-table auditor on
+     the first target boot; any remaining W+X report is no longer the entire
+     direct map and should be investigated on its own.
+
+ * SOLVED 2026-08-04, kept so none of it is re-opened or re-derived. One
+   session, six real bugs, and the order they were found in is misleading --
+   each one hid the next.
+   * The ltr race, which presented as "the guest randomly does not reach a
+     shell". A selector load is a descriptor load, and ltr refuses a TSS
+     descriptor whose busy bit is already set. The guest writes its TSS
+     descriptor and is about to ltr when a hardware interrupt lands in the
+     instructions between the two; the crossing re-enters through the switch,
+     the switch's own ltr marks the descriptor busy, and the guest's ltr then
+     takes #GP with error code 0x40 -- the TSS selector. Boot dies seconds in,
+     and only when an interrupt hits a window a few instructions wide, which is
+     why it looked like a coin flip weighted by how busy the host was. Fixed by
+     clearing the busy bit again after ltr.
+   * Which introduced the next one, and it is the most instructive thing here:
+     doing that clear UNCONDITIONALLY left the HOST's TSS descriptor marked
+     available instead of busy -- a standing modification to a live processor
+     GDT. XP x64 is the first Windows with Kernel Patch Protection and a
+     modified GDT is exactly what it checks: bugcheck 0x109
+     CRITICAL_STRUCTURE_CORRUPTION, parameter 4 = 3 ("a processor GDT"),
+     parameter 3 the host's own GDT base. PatchGuard checks on a randomized
+     timer, so the machine died minutes later with the box idle and nothing of
+     ours on the stack. That is why it read as spontaneous and unrelated, why
+     traffic soaks could not reproduce it, and why the same evening produced
+     0x1000007E and 0x3B bugchecks with STATUS_BREAKPOINT in unrelated drivers
+     -- PatchGuard deliberately manifests as something else. Fixed by making the
+     post-ltr clear apply only when the side being entered is the guest.
+     The general rule this port already had, now paid for twice: the host's
+     structures are not ours to edit. It is why antinx has no successor.
+   * Blocking block I/O -- "defect 3", the one with a design note
+     (doc/async-cobd-design). Every cobd transfer ran inline on the CPU-pinned
+     monitor thread inside the crossing, so a single-processor guest made no
+     progress of any kind for the duration of host disk I/O: measured 8.7 s of
+     guest CPU over 5 m 14 s of wall clock, which tripped systemd's 3-minute
+     service watchdogs and SIGABRT'd journald and userdbd. Now asynchronous:
+     the monitor loop queues the request to kernel worker threads and returns
+     to the guest at once, and completions come back through a ring in guest
+     .bss (co_colinux_cobd_io) reaped on the cooperative tick. --sync-cobd
+     keeps the old path for A/B.
+   * Which introduced its own next bug: one global worker and one FIFO. The
+     backing handle is FILE_SYNCHRONOUS_IO_NONALERT so requests to one unit
+     serialize anyway, but with one queue requests to DIFFERENT units serialized
+     too -- so a multi-minute write to the image being built blocked the root
+     disk's reads behind it and the guest could not page in its own shell. The
+     synchronous path had fairness by accident, one request at a time; a queue
+     has to be given it deliberately. Now one worker and one queue per unit,
+     each with its own wake event.
+   * The multi-minute write itself: NTFS zero-fills from its valid-data length
+     up to any write beyond it, synchronously inside that write. A freshly
+     reserved 16 GB image has VDL zero and mke2fs writes backup superblocks near
+     the end, so one request made the filesystem write gigabytes of zeroes.
+     co_os_bdev_open now sets FileValidDataLengthInformation over the whole file,
+     so it cannot happen whoever created the image.
+   * intel_uncore_init killing PID 1. The guest's boot CPU is whichever
+     processor the monitor thread was pinned to, so its APIC ID need not be the
+     first the host firmware enumerates ("Boot CPU APIC ID not the first
+     enumerated"), and intel_uncore then indexes its per-package array with
+     garbage: an Oops in allocate_boxes and a dead init. A cooperative guest
+     cannot use the uncore PMU anyway -- Windows owns the counters -- so the
+     daemon adds initcall_blacklist=intel_uncore_init.
+   * And the installer, which was failing in three ways at once. It polled the
+     build log with `grep -a '==>\|RC='` and then tested the REPLY for "RC=" --
+     a string its own command contains, so a console backlog that returned the
+     echoed command read as a failed install ("The Linux install failed (grep
+     ...)"). The marker is MOCO_RC= now and the tests are anchored at the start
+     of the line. Its reply parser also fell back to returning the whole buffer
+     when it could not find the echo boundary, which is what handed the command
+     text to those tests; it returns nothing now and the caller polls again.
+     Next was disabled for the entire second half of the wizard
+     (`page < PG_INSTALL`), so a completed install could not advance and the
+     final page had all three buttons dead at once. And the X server tickbox
+     was cosmetic: `grep -i vcxsrv` over setup.c found exactly one hit and it
+     was the label, so a user could tick it, watch the install succeed, click a
+     Linux application and get nothing -- an X client with no server produces no
+     error at all. It installs VcXsrv 1.14.2.1 now, ships it, and ships the
+     launchers and shortcuts too.
+   * Verified on the M92p end to end afterwards: the installer built a full
+     Manjaro desktop onto a fresh 30 GB image over the network -- 217 console
+     polls with ZERO timeouts, responses in 16-125 ms throughout, 1.3 GB
+     downloaded, past both steps that had been "100% fatal", no bugcheck, and
+     the guest responsive during the whole build rather than frozen for minutes.
+
+ * STILL OPEN after that session, and worth stating precisely because it is
+   easy to assume the above closed everything:
+   * NOT the slirp bridge, and this correction is the point. It was filed here
+     as "the bridge exits on its own during a heavy download", on the strength of
+     one by-hand build that died when the bridge vanished mid-pacman. The
+     timeline says otherwise: that run was on the driver from before the GDT fix,
+     which went out at 01:21, and the bridge disappeared ahead of the 01:15
+     bugcheck. On the fixed driver it stayed up through the whole 1.3 GB install.
+     So the bridge was doing exactly what it is written to do -- 100 consecutive
+     ring-read failures at a 20 ms poll means the guest is gone, so leave, so the
+     driver can be unloaded and the binaries replaced. The guest really was gone;
+     it was dying of the GDT corruption. A symptom got filed as a defect, which
+     is the same mistake as reading a quiet sample as a dead system, and it was
+     made three times in one evening.
+   * One bugcheck of that evening is still unexplained: 0x3B in afd.sys,
+     STATUS_BREAKPOINT at ntoskrnl+0x26e20, zero linux.sys frames. It predates
+     the GDT modification, so it cannot share that cause. It has not recurred,
+     and there is nothing to go on beyond one dump -- so it is recorded rather
+     than theorised about. If it comes back, the thing to establish first is
+     whether a driver/daemon swap or a taskkill happened near it, since both have
+     produced handle-teardown crashes here before.
+   * colinux-daemon.exe --run cannot be deployed while a guest is running: the
+     running daemon holds its own image, so the desktop shortcuts keep using
+     whatever binary was there when the guest started. Harmless, but it means a
+     driver/daemon swap needs the guest stopped first, and nothing says so.
+   * DONE: the async COBD and virtio-GPU whole-file overlays are folded into
+     patch/7.1.5/current-tree-snapshot.diff, including Kconfig/Makefile wiring
+     and their shared completion drains. A dry apply followed by a tree diff
+     against the build source is clean; applying that one patch now produces
+     the complete guest instead of silently building without either device.
+   * Async cobd is one worker per unit, which is the right shape but not the
+     limit: a single unit still serializes on its FILE_SYNCHRONOUS_IO_NONALERT
+     handle. Parallelising one disk needs the handle reopened without that flag
+     and an event per request. doc/async-cobd-design section 3.8 has the
+     reasoning; nothing needs it yet.
+
+ * The root filesystem is reproducible now, but only in one direction:
+   * DONE: tools/mkmanjarorootfs.sh builds a bootable Manjaro image from
+     nothing -- skeleton, packages, keyring (pacman-key --init && --populate,
+     without which every package fails verification as TRUST_UNDEFINED while
+     its signature is perfectly good), mirrors, ldconfig, fstab, autologin,
+     10-eth0.network with systemd-networkd, IPv6 off, DISPLAY, and a user.
+     It takes an image file or a block device.
+   * DONE, 2026-08-03: it has now run on a build host -- CachyOS, as root,
+     building the seed. It needed two fixes to work there, and both had been
+     failing inside the guest too, unnoticed:
+       - the chroot had no /etc/resolv.conf, so every name lookup in it failed
+         and pacman reported "Could not resolve host" for every mirror in the
+         list. That is what the mirror-ranking comment blamed on dead servers.
+         The cost was the whole re-verification step, which had therefore
+         never run in any build this project has ever made.
+       - the final `du -sm` walked the bound /proc, so the reported image size
+         included the host's and the run ended in a page of errors about pids
+         that vanished mid-walk. It asks df now.
+   * The re-verification proves less than the comment claimed, and now says
+     so. `pacman -Syu` checks the signed databases and that every installed
+     name and version matches them, which catches a tampered or stale mirror.
+     It does not check the signature of each package file already on disk:
+     those went down under SigLevel = Never and, with nothing to upgrade,
+     pacman never looks at them again. Closing it means either installing the
+     keyring first and everything else with signatures enforced -- which needs
+     a working chroot before the keyring exists, so it is not a one-liner --
+     or fetching the .sig beside each cached package and verifying by hand
+     before the cache is deleted.
+   * The image also has to get smaller before it can ship. 6 GB with about a
+     gigabyte used is mostly zeroes, so zstd takes it to a few hundred
+     megabytes; something then has to expand it on first run.
+   * And a rule that cost an evening: changes made inside a running guest are
+     only on disk after a clean poweroff. stop.bat and the run deadline do not
+     unmount, so a file written seconds earlier comes back as a journaled inode
+     with no data -- zero bytes, which looks like the write never happened.
+ * The seed image carries its own copy of the maker script, and it goes stale:
+   * The installer runs /root/mk.sh out of root-arch.img, preferring it over
+     /usr/local/bin/mkmanjarorootfs.sh. On 2026-08-04 that copy was the
+     pre-geoip version: the tree had been switched to `pacman-mirrors --geoip`
+     precisely to stop the build timing all ~125 mirrors, and the install still
+     did the slow ranking, because the tree is not what runs -- the image is.
+     Nothing reported a mismatch, and nothing could: the file is inside an ext4
+     image that no build step ever looks into.
+   * The copy in dist-x64/root-arch.img has been refreshed by hand (debugfs
+     write + e2fsck, verified byte-identical to the tree script). That fixes
+     the next install and nothing after it. release/MoCoLinux-0.1.0 still ships
+     the old one, deliberately -- its sha256.txt describes what was published.
+   * The real fix is for Setup to put the current script into the guest before
+     invoking it, rather than trusting whatever the image happens to carry. It
+     already has a console conversation and the script is 40 KB; the same
+     argument applies to any other tool the build depends on. Until then, every
+     change to tools/mkmanjarorootfs.sh has to be written into the seed image
+     by hand or it does not exist as far as an install is concerned.
+
+ * The box-side scripts are not in the tree:
+   * deploy.sh, run-arch.bat, run-linux.bat, console.bat, net.bat, stop.bat,
+     reboot.bat, dbg-start.bat, verifier-on/off.bat and getdumps.bat all live in
+     dist-x64/, which is outside the repository. Every one of them encodes
+     something learned the hard way -- why the debug stream must be launched
+     detached, why shutdown.exe has to be called by full path, why a deploy
+     verifies by reading files back -- and none of it is version controlled.
+     tools/harden-m92p.bat is in the tree; the rest should be too.
+
+ * KREAD has no lock against teardown:
+   * CO_MANAGER_IOCTL_KREAD walks the guest's page tables with no protection
+     against co_kload_free destroying the address space underneath it. It is
+     safe today only because its one caller is the boot daemon itself,
+     sequenced before its own KLOAD_END. Any second process using it would be
+     the use-after-free that the CONET path needed net_lock to avoid. Either
+     give it the same retire-under-lock treatment or document that it is
+     single-caller by construction.
+
+ * i386 does not build:
+   * src/colinux/kernel/kload.c uses CO_ARCH_PGD_INDEX and _PAGE_GLOBAL, which
+     exist only in arch/x86_64/mmu.h, so the i386 target has not compiled since
+     f2ed1128. Nothing in this port needs i386, but "the 32-bit build still
+     works" was a stated property of the early milestones and it quietly stopped
+     being true. Either exclude the x86-64-only kernel loader from that build or
+     drop the claim.
+
+ * Consoles (this port's, not the 2004 ones):
+   * colinux-daemon --console serves one client at a time: listen(backlog 1) and
+     a single accept loop, so a second connection is reset rather than refused
+     with a reason, and there is no way to look at a guest somebody else is
+     already attached to.
+   * colinux-console-nt cannot attach to an x86-64 guest at all. It opens a
+     monitor instance (co_user_monitor_open with CO_MODULE_CONSOLE) and expects
+     screen-buffer updates from the guest's coconsole driver; this port creates
+     no monitor instance and the guest uses hvc, which is a byte stream. Making
+     it work means either porting the monitor path and coconsole, or teaching it
+     to read the CONSOLE ioctl and parse VT sequences itself.
+
+ * moco-boot.vbs cannot tell the boot daemon from the console server:
+   * It decides whether a guest is already running with
+     Running("colinux-daemon.exe") -- but the console server is that same
+     executable (`colinux-daemon.exe --console 2323`). So an orphaned console
+     server left over from a previous run makes the launcher believe the guest
+     is up: it starts the X server and quits, and no guest is booted, silently.
+   * Found while writing R3's soak, where every cycle after the first tested
+     nothing at all and looked like it had passed. The soak drives the boot
+     daemon directly now, which is the right thing for a test, but the launcher
+     still has the bug for real use.
+   * The fix is to match on the command line rather than the image name, or to
+     have the boot daemon publish something the launcher can ask about -- it
+     already has a single-instance mutex, so asking whether that is held is
+     both cheaper and exact.
+
+ * IMPLEMENTED 2026-08-08; target-host soak still pending. Guest RAM used to be
+   freed and re-allocated as physically contiguous runs every boot:
+   * The loader now uses cached NonPagedPool allocations with no physical
+     contiguity requirement. Linux sees dense pseudo RAM from zero; a p2m array
+     supplies machine PFNs to hardware entries and an m2p hash translates them
+     back when Linux reads its page tables. The direct map is built from 4 KB
+     leaves and PSE/GB pages are disabled for the cooperative guest.
+   * The host driver and the patched 7.1.5 vmlinux both build. What remains is
+     repeated boot/teardown testing on fragmented XP x64 and Windows 7 hosts,
+     including KMAP/GPU and asynchronous cobd traffic.
+   * The bullets below are the diagnosis that led to the change, kept because
+     they distinguish host PFN fragmentation from leaks and teardown bugs.
+   * QUANTIFIED 2026-08-04 while soaking R3, and the number is better than the
+     entry below implies: on Windows 7, four consecutive boot/teardown cycles
+     each got the full 1024 MB back. What fails first is not the gigabyte, it
+     is block 0 -- the ~44 MB unbroken run for the image plus page tables --
+     with CO_RC(OUT_OF_MEMORY) at kload.c:702. The allocator visibly works
+     harder on the way there, needing 64, 66, 65 then 89 blocks for the same
+     gigabyte as the free pool breaks up.
+   * Driver Verifier's special pool makes it far worse and was on for that run,
+     so four cycles is a floor rather than the number to quote.
+   * A driver reload does NOT cure it, because it does not defragment host
+     physical memory; a host reboot does, immediately and completely. That
+     asymmetry is the quickest way to tell this apart from a leak in our own
+     accounting, which a reload would clear.
+   * The symptom, which is worth stating first because it looks like a driver
+     bug and is not: the first boot after `sc start` is reliable, and a second
+     boot on the same loaded driver makes the whole box sluggish or wedges it
+     outright, from the instant the daemon starts and before the guest executes
+     an instruction. A reboot cures it every time and nothing else does.
+   * The cause is that co_kload_begin opens with co_kload_free, so every run
+     hands its guest RAM back to Windows and the next one asks for all of it
+     again. At 2 GB in 32 MB pieces that is around sixty-four
+     MmAllocateContiguousMemory calls per boot, each a search of the PFN
+     database for an unbroken physical run, with the memory manager's locks held
+     and working-set trimming when it cannot find one.
+     On a freshly booted host physical memory is one long stretch and those
+     searches are cheap. After a run has cycled a gigabyte or two through the
+     contiguous allocator the address space is holed, and the same sixty-four
+     searches have to hunt for runs that no longer exist in one piece. So the
+     state that is not reset between runs is not ours -- it is Windows'
+     physical memory, and we are the ones fragmenting it.
+   * A considered workaround was to stop giving it back. Allocate the guest's RAM once
+     per driver load and reuse it across runs: nothing else can use those blocks
+     while the driver is loaded, one guest runs at a time by construction, and
+     the second and tenth boots then cost zero contiguous searches. co_kload_free
+     keeps the blocks and destroys only the address space; a new
+     co_kload_release_memory drops them from the manager's unload path, where
+     co_kload_free is already called.
+   * Three things that have to be got right, and the reason this was not done
+     in passing. Block 0 holds the image and the page tables, so a reused block
+     needs kload_table_top reset and a freshly built space rather than the old
+     one. The previous run's RAM contents survive into the next boot, which is
+     harmless only because .bss arrives as explicit zeroing chunks from the
+     loader -- if that ever stops being true, a guest inherits the last one's
+     memory. And this is the teardown path, which has produced a bugcheck 0xC2
+     (double free, fixed with kload_lock) and a host freeze (per-entry
+     MmUnmapIoSpace in co_space_free_table) in a single evening; it deserves its
+     own change and its own five-point audit rather than a rider on something
+     else.
+   * The implemented fix is pseudo-physical memory. The contiguity
+     requirement exists only because guest physical must equal host physical,
+     which is forced by Linux calling __va() on entries it reads out of its own
+     page tables. A p2m/machine-frame layer -- which coLinux-i386 and Xen both
+     have -- removes it entirely, and with it the whole class of physical-run
+     searches: RAM becomes ordinary scattered pages and allocation boundaries
+     disappear from e820. CO_KLOAD_MAX_BLOCKS remains only virtual-allocation
+     and KMAP bookkeeping, not a physical-contiguity requirement.
+
+ * One-click bring-up:
+   * Most of the prerequisites landed while chasing other things, so what is
+     left is the launcher itself rather than the reasons it could not exist.
+   * DONE, and each was a blocker: the guest configures its own network at boot
+     (10-eth0.network + systemd-networkd, written by tools/mkmanjarorootfs.sh,
+     so it is in the tree rather than in one image); CONFIG_SECURITY_LANDLOCK
+     and a real mirrorlist, without which pacman refuses to fetch anything; the
+     console and the slirp bridge exit on their own when the guest ends, so a
+     launcher can wait for its children instead of being unable to stop them;
+     every daemon refuses to start twice, so a retry or a second launch cannot
+     produce two bridges competing for one guest's rings; and xstart.bat
+     returns instead of wedging its caller, which `start` cannot do because it
+     hands its console handles to the child whatever you do -- WScript.Shell's
+     Run does not.
+   * DONE 2026-08-04, and not in the shape this entry expected. The launcher is
+     moco-boot.vbs rather than a mode of the daemon: it installs the driver if
+     needed, starts it, does nothing if a guest is already running, and starts
+     the guest, the slirp bridge, the console server and the X server -- all
+     hidden, because those four are services with nothing for a person to read
+     and a minimised window is still a taskbar button in the way. A .vbs because
+     no cmd construct can start a windowless detached child: `start /min`
+     flashes a console and `start /b` hands its own handles to the child and
+     wedges, which this project has already lost an evening to.
+   * And there IS a colinux-daemon.exe --run now, for a different job: it starts
+     one application inside the running guest and returns, by writing a line
+     into the guest's console ring through the driver. That is what the desktop
+     shortcuts use. It went through the driver rather than the console server's
+     TCP port for two reasons -- it does not compete for that server's single
+     client slot, so an open terminal keeps working, and more importantly it
+     needs no Python. The first version of the launchers was a Python script
+     opening a socket, which works only on a machine that happens to have
+     Python; a stock XP has none, so every icon would have silently done
+     nothing, which is the hardest failure in this system to diagnose.
+   * moco-icons.vbs makes the desktop shortcuts (Konsole, xterm, Kate, Firefox,
+     Dolphin, System Monitor, a terminal, and Start MoCoLinux) and the All Users
+     Startup entry, so Manjaro comes up at logon. The terminal shortcut is
+     telnet.exe, not a Python client: XP ships telnet, and the console server
+     negotiates SUPPRESS-GO-AHEAD and ECHO on connect precisely so a default
+     telnet client behaves like a raw socket.
+   * The installer ships and runs all of it: the launchers are in `payload`, and
+     install_shortcuts() hands both directories to moco-icons.vbs. Neither that
+     nor the X server install is fatal -- missing icons are an inconvenience, a
+     failed install is not.
+ * SOLVED, kept only so it is not re-opened: the 32-bit triple fault.
+   * A selector load is a descriptor load. The world switch restored the guest's
+     saved FS/GS by `mov %ax,%gs`, and a 32-bit task runs with GS = 0x63, which
+     is TLS entry 12 -- an entry Linux rewrites on every context switch.
+     __switch_to zeroes entries 12-14 (process_64.c:632) some distance before it
+     replaces the outgoing selector (:663), a window it is entitled to because
+     it runs under local_irq_disable() -- which in this guest is virtual only.
+     A host interrupt landing there produced a re-entry that loaded an all-zero
+     descriptor: #GP with no IST, frame pushed on the host's stack which is
+     unmapped in the guest CR3, #PF, #DF, whose IST needs the host's TSS through
+     a TR not yet loaded. Triple fault, no dump, nothing logged.
+   * Fixed by validating the descriptor before loading FS or GS and substituting
+     null otherwise; the FS_BASE/GS_BASE restore carries the state. See the
+     commit for the full reasoning.
+   * The reproducer, if anything in this area is ever touched again:
+         for i in $(seq 5000); do /usr/bin/gio-querymodules-32 /tmp >/dev/null 2>&1; done
+     with a desktop workload live. Thirty seconds to a reset before the fix,
+     nine seconds and healthy after. 12,000 of the same on an idle guest never
+     failed -- the second runnable process is what makes the window frequent
+     enough to hit, so any test without one proves nothing.
+ * The guest has no swap, and it shows as 97% system time:
+   * Measured with Steam running: load average 6 on one vCPU, 877 MB of 929 used,
+     13 MB free, 52 MB available, no swap at all -- and %Cpu(s) 2.7 us, 97.3 sy.
+     Ninety-seven per cent of the guest's CPU is kernel time and three per cent
+     is the application.
+   * With no swap the kernel cannot page anything out, so it sits in permanent
+     direct reclaim, scanning and evicting on nearly every allocation. That is
+     where the system time goes. It is not rendering and it is not X latency,
+     which is what everyone assumes when a remote desktop feels slow.
+   * tools/mkmanjarorootfs.sh should create a swapfile and an fstab entry for it.
+     The disk has room and it converts relentless reclaim into occasional
+     paging, which is the difference between unusable and merely slow.
+   * The other half is real and not fixable this way: load 6 on one processor.
+     Four Steam processes plus the kernel's own work, six-times oversubscribed.
+     That is the SMP entry, not this one.
+   * Worth trying --mem 1536 and 2048 alongside. The old 2048 failure was a
+     contiguous-run failure and no longer predicts success; this now tests
+     nonpaged-pool capacity, p2m sizing and guest reclaim instead.
+
+ * co_debug_read has a use-after-free:
+   * bugcheck 0xD5 DRIVER_PAGE_FAULT_IN_FREED_SPECIAL_POOL, p3 resolving to
+     linux.sys+0x2334 = co_debug_read+0x44. Caught only because Driver Verifier's
+     special pool is enabled; without it this is a silent read of freed memory.
+   * It fired during startup, not under any guest load, so it is unrelated to
+     anything the guest does. What makes it worth fixing promptly is what it is:
+     the debug daemon's own drain path. That daemon is the one instrument whose
+     records survive a host reset, which is how the guest-RAM allocation freeze
+     and the 32-bit triple fault were both localised -- an instrument that can
+     itself bugcheck the machine is worse than no instrument, because it makes
+     every result it produces suspect.
+   * Likely the same family as the disabled resize_section (see the 0x4E entry):
+     a section freed while a reader still holds a pointer into it.
+
+ * CLOSED 2026-08-07: the "unexplained #GP in trap_init" was the ltr race,
+   already solved above on 2026-08-04. Two entries for one bug, because the
+   sighting was written down two days before the cause was found and nobody
+   went back to join them up.
+   * The sighting: a Manjaro boot stopped with vector 13 at
+     co_colinux_adopt_traps+0x150, error code 0x40 -- a selector, index 8,
+     GDT_ENTRY_TSS. The processor refused the ltr loading the guest's task
+     register. That is the same instruction, the same selector and the same
+     error code as the race documented above, and co_colinux_adopt_traps() IS
+     the "guest ... about to ltr" in that description: it does its own
+     load_direct_gdt / native_load_tr_desc / load_idt. An interrupt landing
+     between the lgdt and the ltr re-enters through the switch, whose own ltr
+     marks the descriptor busy, and the guest's ltr is then refused.
+   * Recorded 2026-08-02 (413586be); fixed 2026-08-04 (af3b2f67) by clearing
+     the busy bit again after ltr, and only when the side being entered is the
+     guest. "Has not recurred across many boots since" is explained by that
+     fix landing in between, not by luck.
+   * The entry's second candidate does survive, as an SMP question rather than
+     a bug: native_load_tr_desc() reads raw_smp_processor_id() and
+     get_cpu_gdt_ro(cpu). Under CONFIG_SMP=n that is the constant 0. Under
+     SMP=y it is a GS-relative per-CPU read, so GS has to be valid by
+     trap_init() -- checked as part of rung S2.
+
+ * The release artifacts are not built by anything:
+   * Mostly answered, and by a different route than this entry assumed. The
+     shipped download does not contain a built Manjaro at all: it contains the
+     driver, the daemons, vmlinux, the ~1.2 GB Arch seed image that carries the
+     builder, VcXsrv 1.14.2.1, the launchers and Setup. The target then builds
+     its own Manjaro over the network with tools/mkmanjarorootfs.sh, which is
+     what the successful end-to-end run did. So there is no multi-gigabyte
+     desktop image to produce, compress or expand on first run -- that whole
+     problem went away with the decision in doc/installer.
+   * DONE: mkmanjarorootfs.sh has now run on a build host as well as inside a
+     guest, which is what closed "reproducible by someone else". Two silent
+     failures came out of that: no /etc/resolv.conf in the chroot (so every
+     mirror "could not resolve" and the trust-on-first-use re-verification never
+     ran, while the script still said "done, unmounted clean"), and a `du -sm`
+     that walked the host's /proc because it ran before the unmount.
+   * What is left is packaging discipline rather than capability: nothing yet
+     assembles those files into one directory and checks that the set is
+     complete, so the payload list in setup.c is the only description of what a
+     release must contain, and a missing entry is discovered by a user rather
+     than by a build. The seed image is also still produced by hand.
+   * The mirror ranking is no longer part of the cost: --fasttrack timed all
+     ~125 servers including the dead ones, which was minutes of the build doing
+     nothing visible. It is --geoip now, with --fasttrack only as the fallback.
+
+ * Real OpenGL in the guest, which nothing here can currently deliver:
+   * Where it stands. The guest has no GPU, no DRI device and pci=off, so its
+     Mesa falls back to llvmpipe and renders in its single core -- see
+     "GPU: Mesa llvmpipe" in the README screenshot. LIBGL_ALWAYS_INDIRECT=1
+     with `-wgl +iglx` on the X server moves the work to the host's real card
+     instead, and that is worth having, but it is capped at roughly OpenGL 1.4:
+     indirect GLX is a wire protocol and nobody ever defined encodings for 3.x
+     or 4.x core profiles. The card's own capability is irrelevant to that
+     ceiling -- a GT730 doing 4.6 for Windows applications still cannot be
+     reached past 1.4 by a client speaking GLX.
+   * So there are exactly two things a guest application can have today: a
+     complete-but-slow software renderer, or hardware acceleration limited to
+     an OpenGL from 2002. Anything wanting a modern core profile -- Chromium
+     and therefore Steam's client, most compositors, most games -- refuses
+     rather than degrades.
+   * What would actually fix it. Note first what the constraint is NOT: the
+     card and its driver are not the limit, and neither is translation. The
+     340.x driver on XP gives this GT730 OpenGL 4.4, and wined3d maps D3D onto
+     that well enough to run GTA V. A translation layer on this hardware is a
+     solved problem.
+     The limit is the address-space boundary. wined3d translates inside the
+     application's own process -- a call is a call, nothing is marshalled --
+     while anything here has to cross. Per-call round trips are fatal at any
+     frequency however good the renderer at the far end, and that, rather than
+     rendering quality, is what makes virgl-style designs disappointing.
+     So the design question is not which renderer but where to cut, and the
+     answer is: as coarsely as possible.
+     - Serialise at a submit boundary, not a call boundary. Ship whole command
+       buffers and let the host replay them against real OpenGL. The transport
+       is the least of it -- these rings already carry 140 MB/s on the block
+       path and a crossing costs microseconds (the 16 MB/s network figure is
+       TCP through NAT, not the ring's ceiling). The work is the guest-side
+       Mesa backend, and it is a project rather than a patch.
+
+       Worth being explicit about why this is more tractable here than the
+       equivalent in a virtual machine, because it is the argument for
+       attempting it at all: persistent KMAP windows expose every pseudo page
+       directly in the daemon even though the machine frames are scattered. A
+       vertex buffer or texture the guest writes can be resolved by pseudo
+       address and read in place, where the application put it. Zero copy is
+       not an optimisation to add later, it is what happens if nothing is done
+       to prevent it -- and eliminating that copy is most of what virtio
+       designs spend their complexity on.
+
+       Presentation lands the same way. An X client here already owns a real
+       Windows window, created by the server in multiwindow mode. If the
+       host-side GL context is a native WGL context on that HWND, the finished
+       frame never moves: no readback, no image shipped anywhere, and
+       SwapBuffers is the ordinary one. That is the step VirtualGL cannot skip
+       and the reason its ceiling is lower than this design's.
+
+       What would still separate it from native, so nobody is surprised later:
+       synchronisation points -- glFinish, glReadPixels, fences, occlusion
+       queries -- are real round trips and no transport speed removes them; and
+       the guest has one processor, so for anything substantial the application
+       is CPU-bound in the guest long before GL is the limit. That second one
+       is the SMP entry, not this one.
+     - VirtualGL's arrangement is the same idea with the split at libGL and
+       images coming back instead of pixels going forward. It normally assumes
+       the rendering host owns a real GPU and an X server, which is an
+       assumption that is usually false and happens to be exactly true here,
+       so it may reach a working state far sooner for the same result.
+     - Actual passthrough of the card to the guest. Not credible: there is no
+       IOMMU in play, the guest deliberately touches no host hardware, and
+       Windows is still driving the GT730 while the guest runs.
+   * MEASURED 2026-08-04, and the answer is that 1.4-with-acceleration does not
+     cover it. `glhw glxinfo -B` in the guest, on Windows 7 with the GT 730:
+         direct rendering: No (LIBGL_ALWAYS_INDIRECT set)
+         OpenGL vendor:   NVIDIA Corporation
+         OpenGL renderer: GeForce GT 730/PCIe/SSE2
+         OpenGL version:  1.4 (4.6.0 NVIDIA 388.13)
+     The card is reached and its driver is 4.6-capable; the GLX wire protocol
+     is what caps it, exactly as argued above. It is worse than a cap, though:
+     the same run died with GLXBadContext on X_GLXMakeCurrent, and the default
+     (software) path does not get that far -- glxinfo fails with GLXBadDrawable
+     on X_GLXGetDrawableAttributes, a 2026 Mesa talking to a 2013 server. So
+     neither path currently produces a usable context for a client that asks
+     for one properly.
+   * And the cost is not confined to games. KDE's System Settings comes up as a
+     black window: Plasma 6's configuration UI is QML, Qt Quick wants a GL
+     context, and there is not one to be had. QT_QUICK_BACKEND=software renders
+     it perfectly, which is the proof that the application is fine and the
+     context is what is missing. The applications that have always worked --
+     Konsole, Kate, Dolphin -- are QtWidgets drawn by QPainter on the CPU, so
+     they never asked. Expect the same black window from plasma-systemmonitor,
+     Discover and most modern settings modules. That moves this entry from a
+     performance question to a usability one: today roughly half of Plasma's
+     own interface does not draw.
+   * And note the two settings are useless apart. LIBGL_ALWAYS_INDIRECT without
+     `+iglx` gets refused by the server; `-wgl` without LIBGL_ALWAYS_INDIRECT
+     accelerates nothing, because the guest has already finished drawing before
+     the server sees a pixel. Both are set now, and neither has been tested.
+
+ * The guest kernel configuration is not in the tree:
+   * Nothing records which options this port needs, so a vmlinux built from
+     patch/7.1.5/current-tree-snapshot.diff and x86_64_defconfig is missing
+     things whose absence is invisible until userspace fails oddly:
+     CONFIG_SECURITY_LANDLOCK (pacman 7 sandboxes its downloads and refuses to
+     fetch anything without it), CONFIG_USER_NS (Steam, bwrap, flatpak and
+     Chromium all want unprivileged user namespaces), and the negatives that are
+     load-bearing -- KASAN off because the host's allocation lands in PML4 slot
+     501 inside Linux's KASAN shadow, RANDOMIZE_MEMORY off because the KASLR
+     span encloses our window, DEBUG_ENTRY off because it ud2's on the real IF
+     at the exception return paths, which is the bit this design keeps set.
+   * A config fragment plus the scripts/config invocations that apply it, so the
+     kernel is reproducible from the tree rather than from whatever is in
+     build/linux-7.1.5-coop/.config on one machine.
+
+ * Debug daemon, after networking and pacman -S work:
+   * It needs a clean shutdown. `colinux-debug-daemon -d` holds a handle on
+     \\.\CoLinuxDriver forever and blocks inside a co_debug_read ioctl waiting
+     for records, so there is no way to ask it to stop. `sc stop
+     CoLinuxDriver` then reports success and parks the service in
+     STOP_PENDING: the I/O manager will not call DriverUnload while a handle
+     is open, and the driver stays resident and half-stopped.
+
+     That leaves only two ways to swap a driver, and both are worse than the
+     problem. taskkill ends the process but cannot interrupt its thread while
+     that thread is inside the driver, so the handles close afterwards and the
+     driver is released underneath kernel-mode code -- which is precisely the
+     bugcheck 0x50 in the handle-close path that took this box down four times
+     in one evening. Or reboot, which is what we do, at a couple of minutes
+     each and several times a session.
+
+     What it wants is a way to be asked: an event the daemon waits on
+     alongside the ring, or a second ioctl that makes the blocking read
+     return, so it can close its handle and exit on request. Then
+     reload-driver.sh stops needing to kill anything, and `sc stop` means what
+     it says.
+
+ * A 0x50 in ExFreePool at end-of-run, not root-caused:
+   * On 2026-08-02 a teardown bugchecked 0x50 with the faulting instruction at
+     ntoskrnl+0xaf8a3, reached through dispatch_wrapper -> co_manager_ioctl ->
+     co_arch_boot_loaded -> co_arch_extable_free. That is ExFreePool reading
+     pool metadata for the 18 KB exception table, so the block's header was
+     already corrupt when it was freed -- something wrote into pool near it.
+     co_arch_extable_free nulls after freeing, so a double free of that pointer
+     is not the mechanism, and the table itself is unchanged at 1516 entries in
+     every run before and after.
+   * It has not reproduced since, and the previous 0x50 series in this port was
+     explicitly intermittent. Special pool does not cover it: Driver Verifier
+     only special-pools allocations of a page or less, and this is 18 KB, so an
+     overrun into it is invisible until the header is read at free time. Some
+     way of catching the write rather than the free is what this needs.
+   * logs/repro.sh drives boot / pacman -Sy / poweroff cycles looking for it. It
+     must never kill a process to clean up between cycles -- see the note at the
+     top of it, which cost a box.
+
+ * co_arch_guest_space_destroy walks tables it does not own:
+   * It reports "guest space: freed N tables, owned M" whenever the two
+     disagree, and they have disagreed on every teardown in the history of this
+     port: 33/32, 35/32, 42/32, 46/34, and 62/64 and 63/65 where it freed fewer
+     than it owns. Nobody read the line.
+   * freed > owned because the walk descends into subtrees the space did not
+     create -- the kernel's own level3_kernel_pgt, and the three host grafts at
+     PML4 slots 273, 289 and 501. freed < owned because tables the space did
+     create are no longer reachable from the top by the time it walks, the
+     guest having replaced entries with its own. Neither is fatal today: with a
+     frame source set nothing is actually put back, and the pages all live
+     inside the blocks that kload_release_pages frees wholesale.
+   * The fix is to record which top-level entries were grafted and not descend
+     into them, which also stops the walk touching host page tables with
+     MmMapIoSpace at all.
+
+ * colinux-daemon.exe --install-driver does not start the driver:
+   * It reports "driver already installed /
+     daemon: driver installed" and exits 0 when the service exists but is
+     STOPPED, which is its state after every reboot. It does not start it.
+     Anything that treats that success as "the driver is loaded" then fails
+     with "manager open: The system cannot find the file specified" on every
+     subsequent run. It should start the service, or say that it did not.
+
+ * SMP -- working two-vCPU feature. Staged plan agreed 2026-08-07; rungs are
+   S0..S6, each hardware-verified before the next starts.
+   * S0 DONE 2026-08-07 (commit 26638a3d), verified on the M92p under Windows
+     10: --test-smp runs two threads pinned to two processors, each crossing
+     into a guest of its own, concurrently. 10M crossings per lane in 54 s
+     (~2.7 us each), counters and rbx exact both lanes, 5671 host interrupts
+     replayed from inside the guests on both cores at once, lane-distinct MSR
+     sentinels (FS_BASE/GS_BASE/KERNEL_GS_BASE/LSTAR) intact throughout, zero
+     host-verify escalations, zero migrations. KSTOP mid-run ends both lanes
+     cleanly; the boot regression after it is clean. The central claim --
+     per-crossing state is fully per-passage-page and two cores can switch
+     worlds independently -- is now measured, not argued.
+   * The design in one paragraph: each vCPU is a daemon thread in a blocking
+     per-vCPU ioctl, pinned to its own core, with a passage block of its own
+     (incl. GDT/TSS/IDT/stubs/FXSAVE). Guest-side machine globals
+     (co_colinux_virtual_if, co_colinux_passage_page) become fixed arrays
+     indexed by a raw GS read of cpu_number -- host-visible, so never percpu.
+     APIC cannot be config'd out on x86-64: an inert struct apic (Xen PV's
+     xen_pv_apic shape), fake topology, and an smp_prepare_cpus override
+     replace nolapic. AP bringup is the BSP's kick_ap crossing handing the
+     host an explicit initial-state block (the KBOOT shape, once per AP).
+     IPIs are shared-memory pending bitmaps + an idle doorbell + opportunistic
+     ring-3 frame surgery; reschedule is arrival-only. TLB shootdown needs no
+     IPI at all: every crossing already clears CR4.PGE around the CR3 write
+     (full flush, globals included, nopcid), so a sequence counter + in-host
+     flag per vCPU answers "has it flushed" -- kick and wait for the counter.
+   * S1 DONE 2026-08-07 (commits d268bbaf host, 0dd6c60c guest), verified on
+     the M92p under Windows 10. Host: the monitor loop's statics became
+     co_vcpu_t fields (passage page, replayed-vector table, run flag); the
+     abort flag became a broadcast and co_arch_boot_running() now means "any
+     vCPU still inside"; the idle doorbell went from one auto-reset event
+     (which releases exactly ONE waiter -- a lost wake with two vCPUs, a
+     correctness bug not a fairness one) to one per vCPU plus a wake-all for
+     device doorbells. A --test-smp lane is now a vCPU in the slot of its own
+     number, so KSTOP and unload have one mechanism instead of two. Loop
+     locals deliberately stayed locals: a second vCPU is a second thread with
+     its own stack. Guest: co_colinux_virtual_if and co_colinux_passage_page
+     became arrays indexed by co_colinux_vcpu_id(), which is 0 under SMP=n
+     and a deliberate #error under SMP=y.
+     **Parity was measured, not assumed**: the rebuilt vmlinux disassembles
+     to 7,756,149 instructions identical to the previous build, differing
+     only in the version string and one renumbered constant-pool label. Plus
+     5M concurrent crossings per lane, bounded boot regression matching the
+     baseline (vgpu timeout 128.62s vs 128.43s), and the full Manjaro guest
+     booting on the new driver and kernel -- coterm reports #74, load 0.01.
+     The guest-side snapshot was regenerated against the released tarball and
+     reverse-apply checked; it now covers 34 files, including the two the
+     README recorded as missing.
+   * S2 DONE 2026-08-07 (54603af5 and 9806e2fe), verified on the M92p under
+     Windows 10. An SMP=y guest boots to /sbin/init with three possible CPUs
+     and the local APIC never touched.
+     - co_colinux_vcpu_id() is raw_cpu_read(cpu_number). GS is valid before
+       any C runs: the guest enters at co_arch_start_kernel, falls into
+       common_startup_64, and writes MSR_GS_BASE from __per_cpu_offset[0];
+       the boot CPU reads cpu_number out of the init image (0) until
+       setup_per_cpu_areas() and its own area (0) after. Booting is what
+       proves it -- every cli/sti/save_fl in the kernel is now a GS-relative
+       per-CPU read.
+     - **nolapic STAYS**, which reverses the plan and is the safer direction.
+       The kernel ties "APIC disabled" to "one CPU" in
+       topology_apply_cmdline_limits_early() and restrict_to_up(); that is a
+       true fact about hardware (no APIC, no INIT-SIPI) and false here, where
+       the host starts processors. Both sites now exempt a cooperative guest,
+       next to the exemption XEN PV already has for the same reason. So the
+       inference changes and the fact does not: the APIC is still the host's
+       chip and the guest still never touches it.
+     - smp_ops: co_colinux_smp_prepare_cpus() replaces the native one, which
+       reads apic_intr_mode and answers disable_smp(). co_colinux_kick_ap()
+       refuses, and is a safety belt rather than a stub -- native kick_ap
+       reaches do_boot_cpu() and sends INIT-SIPI-SIPI to a real processor of
+       the host machine. It fired on the first boot: three possible CPUs
+       meant the kernel tried to start two of them.
+     - The gate is closed too: the "unexplained #GP in trap_init" was the ltr
+       race, fixed 2026-08-04, recorded 2026-08-02, never joined up. See the
+       CLOSED entry below. adopt_traps() also runs clean under SMP=y.
+   * S3a DONE 2026-08-07 (9458af3c): --cpus N, capped at host cores minus two
+     (Windows and the GPU daemon's spin-poller need one each), passed to the
+     guest as the kernel's own possible_cpus= -- no patch needed. Before it
+     the guest counted the host firmware's MP table and sized its per-CPU
+     areas, cpumasks and RCU geometry for the HOST's processors, then tried
+     to start them. Verified: --cpus 2 gives "Limiting to 2 possible CPUs",
+     nr_cpu_ids 2, one refused AP attempt instead of two, boots to
+     /sbin/init. The daemon prints the core map, which the entry below asked
+     for.
+   * S3b-1 DONE 2026-08-07 (b43fb96c): KVCPU_RUN, the ioctl an AP thread
+     blocks in, issued WHILE the boot loop runs -- the first time the real
+     monitor loop and a second guest processor exist at once. The driver
+     picks the core rather than taking the caller's, because two vCPUs on one
+     core is a deadlock and not a slowdown; co_arch_vcpu_core_taken() scans
+     the host_cpu that S1 already records, so the boot processor's core is
+     excluded by construction instead of by the caller guessing which one it
+     landed on. Payload is still the trivial crossing loop. Verified: guest
+     booting on vCPU 0, then 3,000,000 crossings on vCPU 1 on another core,
+     counters exact, 8886 host interrupts replayed from inside it, no MSR
+     bleed, while vCPU 0 reached /sbin/init and kept running.
+   * TWO vCPUs IN ONE ADDRESS SPACE, 2026-08-07 (bac33be7). The property
+     --test-smp could not show: its lanes each had a space of their own, so
+     it proved two crossings can run at once, not that two processors can
+     share a guest. KVCPU_RUN now enters the running guest's CR3 -- each vCPU
+     keeps its own passage page (state, params, FPU area, IST stack, TSS,
+     GDT) and they share the page tables. Reachability is free: the boot
+     path already grafts kload_space's top-level entries into the kernel's
+     table, so a passage page mapped into kload_space under a grafted slot is
+     visible from the kernel's CR3. The preflight therefore walks the GUEST's
+     space, not the passage page's own tables -- the wrong walk answers the
+     wrong question. vCPU 0 publishes the adopted kernel root, not its live
+     CR3, which follows whatever process Linux last scheduled and can be
+     freed underneath a secondary. Verified both ways: 3,000,000 crossings on
+     vCPU 1 with the guest at /sbin/init, and a refusal when no guest is
+     running -- which is what makes the positive mean something.
+   * S3b-2 DONE 2026-08-09. START_VCPU now carries the BSP-built AP state into
+     a dedicated KVCPU_RUN thread and the AP follows Linux's normal x86 bringup
+     far enough to report CPUs 0 and 1 online and reach userspace. The host
+     claims a distinct physical processor for each lane; no INIT-SIPI reaches
+     the host APIC. The installed launcher requests --cpus 2 by default.
+   * S4 DONE for the two-vCPU path 2026-08-09. The failures after AP bringup
+     were interrupt-delivery failures, not bad AP state:
+     - A posted vector is stored in co_colinux_ipi_pending[vcpu]. An idle event
+       wakes a parked target; a high-priority Windows DPC targeted at the
+       target's actual host processor interrupts a running one. Its body is
+       empty because the host interrupt is the doorbell and the bitmap is the
+       durable message.
+     - The monitor inspects that bitmap before resuming a stopped ring-3 frame
+       and uses the guarded cooperative interrupt entry immediately for an IPI.
+       The entry is refused while virtual IF or saved IF is clear, before the
+       guest has idled, or outside ring 3; violating the SYSCALL/swapgs window
+       here produced the otherwise logless triple faults during bringup.
+     - Linux structured spin waits poll posted IPIs once per 64 turns. A
+       throttled cpu_relax() fallback catches private subsystem loops that do
+       not use those helpers, but only while a vector is globally pending and
+       never from NMI, hardirq, virtual-IRQ-off, or a recursive poll. This is
+       the fix that turned Firefox from an instant two-core hardlock into a
+       normal workload.
+     - Each vCPU has a targeted 100 Hz host deadline, the equivalent of Xen's
+       VIRQ_TIMER doorbell. A quiet host core therefore crosses within 10 ms;
+       sysvec_co_timer drains all elapsed 1 ms Linux clock events in one entry.
+       Before this, a two-second guest sleep took about 52 seconds because
+       periodic injection was checked only after unrelated host interrupts.
+       Afterwards it took 2.033 seconds, and 2.023 seconds after the stress run.
+   * VALIDATED 2026-08-09 on the M92p under Windows 10 IoT Enterprise LTSC
+     build 19044. sysbench CPU rose from 345.23 to 682.96 events/s (1.978x),
+     OpenSSL SHA-256 from 320,064.72 to 634,843.21 kB/s (1.983x), cached
+     sysbench writes from 17,631.70 to 35,828.47 MiB/s (2.032x), and reads from
+     21,729.63 to 42,494.90 MiB/s (1.956x). A 20-second two-worker stress-ng
+     matrix run accumulated 39.65 CPU-seconds; four oversubscribed switch
+     workers completed 3,275,146 context-switch operations; the guest stayed
+     reachable over SSH and produced no new kernel warning.
+   * Remaining rungs: formal TLB/lock torture and long desktop/Steam soaking;
+     S6 --cpus 3 and higher; one-shot/NO_HZ clockevent evaluation. Presentation
+     frame rate is a separate GPU transport problem, not evidence that the
+     second CPU is idle. Host core budget on the M92p remains four cores =
+     Windows + cogpu spin-poll + 2 vCPUs, with no slack.
+
+ * Cleanups:
+   * Merge console into console-base.
+   * Clear out some function naming brain damage and make more use
+     of the 'static' keyword :).
+   * The usual tidbits: comments, refactoring, etc.

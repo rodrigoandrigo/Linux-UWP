@@ -1,0 +1,2394 @@
+Native Windows/UWP user-mode port -- experimental host foundation
+================================================================
+
+Current status: a trusted static Linux ELF fixture now executes natively in
+the registered Linux-Xbox UWP AppContainer on the PC. An experimental Linux
+6.12 LKL kernel also boots with native Windows/UWP host callbacks;
+a built-in native Linux terminal and minimal interactive graphical file browser
+now run. The original full MoCoLinux desktop and general process runtime remain
+unported. Older increments below
+record the earlier validation state; the latest native ELF section supersedes
+their statements that no ELF instructions have been executed. The code in
+user/native_host.* implements host memory, raw block storage and monotonic
+time. user/user_mmu.* and user/user_syscalls.* add logical address spaces and
+a limited cooperative Linux x86-64 syscall dispatcher. This now also includes
+ELF data staging, host console/input/framebuffer transports and a Direct2D
+framebuffer presenter. Linux-Xbox compiles
+these sources directly; it does not use linux.sys.
+No CPU emulator, WSL service, privileged driver or graphics DLL is included.
+
+Host memory is private pageable process memory allocated with
+VirtualAllocFromApp. Its budget is the app's host budget. A guest offset is
+not a host PFN, and a guest high-half address is not a usable Windows pointer.
+No executable permissions are granted to the guest RAM allocation. The current
+ring-0 ELF kernel must NOT be loaded into it and called.
+
+Native architecture work still required
+--------------------------------------
+1. Obtain the full Linux source corresponding to patch/7.1.5. This checkout
+   contains patches, not a full kernel source tree, vmlinux or root filesystem.
+2. Introduce a kernel architecture/host ABI for Windows user-mode execution.
+   Replace arch/x86 startup, descriptor tables, privileged instructions and
+   TLS handling; changing the existing world switch alone is insufficient.
+3. Replace hardware CR3 page tables with host-supported native address spaces and
+   implement Linux fork/clone/exec, guest address allocation, faults and COW.
+   A private RAM buffer does not supply process address-space isolation.
+   The new logical MMU provides validated copies and memory cloning only;
+   it is not connected to Linux mm_struct, page faults or native CPU loads.
+4. Implement Linux user syscall entry without executing the Windows SYSCALL
+   ABI. Native, unmodified Linux processes need interception or binary rewriting;
+   alternatively binaries must be rebuilt for a new cooperative syscall ABI.
+   The Windows FS/GS/TLS state and Windows ABI must survive every transition.
+5. Adapt scheduler/context switching, timer interrupts, signals and futexes.
+   The host monotonic clock does not yet implement clockevents or interrupts.
+6. Connect block requests to BlockImage, serial output to an app console,
+   and networking to UWP sockets. Use worker threads for synchronous disk I/O.
+7. Add guest framebuffer plus keyboard/pointer, boot /sbin/init, then a real
+   compositor/window manager. GPU acceleration is a separate later milestone.
+
+Existing implementations that cannot be linked into the app unchanged:
+  os/winnt/kernel/alloc.c: MDLs and host physical frames.
+  arch/x86_64/space.c: hardware page tables intended for CR3.
+  arch/x86_64/switch.c: ring-0 switch, IDT/GDT and privileged CPU state.
+  patch/7.1.5/head64-entry.diff: cooperative kernel entry after host CR3 setup.
+
+UML is a Linux-host port and depends on host Linux process/syscall facilities;
+it is not a Windows/UWP backend. LKL-style kernel-library services alone do
+not establish support for ordinary Linux desktop processes.
+
+Block API contracts
+-------------------
+Existing, nonempty, 512-byte-aligned raw files, explicit read-only/read-write.
+No implicit file creation/truncation; range and overflow checks precede I/O.
+Open failure preserves the previous handle; writable opens are exclusive.
+Concurrent block operations are serialized. The caller owns buffer lifetime.
+An I/O failure can leave a partial transfer; callers must handle this as error.
+The caller must Flush and check its result before reporting a durable write.
+GuestMemory allocation/reset requires a quiescent caller; it is not synchronized.
+
+Validation gates
+----------------
+A passing desktop host test validates only memory/I/O/time contracts.
+A successful UWP build validates compilation and linkage, not API availability
+or behavior on Xbox. Kernel boot requires a real boot log; desktop completion
+requires a real interactive session, persistent disk, input and reboot tests.
+
+Current verification (2026-11-26)
+--------------------------------
+Linux-Xbox/tools/Test-NativeHost.cmd builds the host tests with MSVC x64,
+/W4 /WX and WindowsApp.lib, then runs them as a desktop console executable.
+The memory, block and clock contract tests passed. The same host source also
+compiled/linked in Linux-Xbox Debug x64 and an unsigned MSIX was generated.
+The application does not instantiate or invoke these services yet; adding
+the source to its project is compilation integration only, not a boot path.
+No Xbox runtime test, kernel boot or desktop session has been performed.
+
+Reference for the Linux-host assumptions in UML:
+https://docs.kernel.org/6.7/virt/uml/user_mode_linux_howto_v2.html
+
+Logical MMU and cooperative syscalls (2026-11-26)
+------------------------------------------------
+UserMmu manages zero-initialized 4 KiB pages, anonymous private mappings,
+read/write/PROT_NONE metadata, unmapping, cross-page CopyIn/CopyOut and
+Clone with copy-on-write. It accepts low canonical x86-64 guest addresses
+from 64 KiB up to (but not including) 2^47. No guest-to-host pointer is
+exported; all access must use CopyIn/CopyOut. Invalid cross-page copies
+are checked before changing data. Protect validates the entire mapping
+before changing permissions. Map creation is transactional on allocation
+failure. Operations on one address space are serialized.
+
+The default budget is 16384 mapped pages (64 MiB) per logical space. This
+is a mapped-page limit, not a global Windows memory budget: metadata,
+transaction staging and COW clones need additional host memory. There is
+no swap, paging policy, shared mmap, file mapping, host page-fault handler,
+TLB invalidation, CR3 backend or executable native mapping.
+
+UserSyscalls::Dispatch accepts an explicit X64SyscallFrame:
+  number/result RAX, args RDI, RSI, RDX, R10, R8, R9.
+Only RAX is changed. It returns Linux negative errno, not Windows errno.
+Implemented subset:
+  9 mmap: MAP_PRIVATE|MAP_ANONYMOUS, optionally MAP_FIXED_NOREPLACE.
+    Address hints are best-effort; length rounds up to a page. Anonymous
+    fd is ignored; nonzero offset is rejected in this experimental subset.
+  10 mprotect: READ/WRITE/NONE; executable mappings return -EOPNOTSUPP.
+  11 munmap: page-aligned start, rounded length; unmapped holes allowed.
+  228 clock_gettime: CLOCK_MONOTONIC only, Linux 64-bit timespec copied
+    to validated guest memory. A bad output pointer returns -EFAULT.
+Calls 0/1 now optionally route to the nonblocking console transport below.
+Other numbers (including x32) return -ENOSYS. Unsupported mapping flags,
+file mappings, MAP_FIXED and executable protection return -EOPNOTSUPP.
+
+This is an explicit C++ cooperative call boundary, NOT CPU SYSCALL
+interception, an assembly entry trampoline, a Linux syscall-table adapter,
+or Linux process execution. No guest ELF is executed. Logical permissions
+do not enforce protection against direct native CPU loads/stores. Clone
+does not implement fork, task creation, scheduling, signals or execve.
+The app constructs an empty logical address space, device transports and a
+dispatcher, but has no Linux task invoking that dispatcher. It now presents
+the framebuffer and queues input as described below. Desktop, kernel boot
+and Xbox validation remain pending.
+
+Validation: Test-NativeHost.cmd now also tests zeroed mappings, page-boundary
+copies, copy failure without partial data writes, permission transitions,
+COW parent/child independence, unmapping, address and size overflow, mapping
+budget exhaustion, the x64 argument registers, clock output and EFAULT,
+unsupported mapping flags/protections and unknown ABI syscall rejection.
+The desktop tests passed with /W4 /WX; Debug x64 UWP/MSIX build passed.
+
+ABI references (official Linux source):
+https://raw.githubusercontent.com/torvalds/linux/master/arch/x86/entry/syscalls/syscall_64.tbl
+https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/asm-generic/mman-common.h
+https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/asm-generic/errno-base.h
+
+ELF, devices and presentation increment (2026-11-26)
+--------------------------------------------------
+StageElf accepts a bounded little-endian ELF64 EM_X86_64 ET_EXEC subset,
+validates program headers/ranges/alignment, stages PT_LOAD data into a new
+logical address space and zero-fills BSS. It checks that entry is within an
+executable file-backed segment, records original ELF permissions and applies
+read/write metadata to staged pages. Failure preserves the previous image.
+Code is never mapped executable. No stack/argv/envp/auxv, TLS, interpreter,
+relocations, PID, process scheduler, native entry or execve is implemented.
+Dynamic ELF, PT_INTERP/PT_DYNAMIC/PT_TLS, executable GNU stacks, and load
+segments sharing a logical page are explicitly unsupported. This is data
+staging for a future process implementation, not execution of Linux apps.
+
+UserDevices supplies bounded host transports:
+  Console input/output: 64 KiB each; input empty/output full returns EAGAIN.
+  Optional syscall read(0) and write(1/2): guest copy checks, negative errno,
+  partial transfers under output capacity, EBADF for unsupported fds.
+  ConsoleRead does not consume bytes when the guest output pointer faults.
+  This is not a POSIX terminal, canonical line discipline or Linux VFS.
+  Host input: 1024 FIFO events, explicit rejection when full. Keyboard codes
+  are Windows VirtualKey values; pointer codes are Windows PointerUpdateKind,
+  positions normalized to framebuffer coordinates. This is NOT evdev ABI.
+  BGRA8 framebuffer: fixed 1280x720, bounded rectangle writes with pitch and
+  source-size validation, versioned snapshots; starts black. This is NOT a
+  Linux fbdev/DRM driver, virtio transport or GPU command processor.
+
+Linux-Xbox creates these transports and wires pointer/keyboard events to the
+host input queue. An attached guest driver must consume events and handle
+overflow/resynchronization. Character-to-console/UTF-8 input is not connected.
+FramebufferPresenter uploads changed snapshots to a Direct2D bitmap, draws
+every frame (including unchanged generations after DXGI discard), uses the
+existing panel sizing/orientation, and resets on device loss. No synthetic
+desktop or boot screen is drawn. The screen remains black without a producer.
+Console output has no on-screen terminal consumer yet.
+
+Existing BlockImage remains a standalone raw-disk host backend; it is not
+connected to a Linux block driver. Networking, audio, Linux input/fbdev/DRM
+drivers, filesystems, init, X11/Wayland and a desktop session are not ported.
+The supplied game DLLs are not used by this increment.
+
+Validation: tests cover console read/write dispatch, nonconsuming EFAULT,
+queue capacity/FIFO, framebuffer pixels and malicious rectangles/pitches,
+static ELF data/BSS/permissions and rejection of malformed/dynamic images.
+The same FramebufferPresenter used by the app is exercised through Direct2D
+on a desktop D3D11 WARP device. GPU readback verifies exact pixel colors and
+redraw after clearing the target without changing the framebuffer generation.
+This proves the desktop rendering path, not a Linux desktop or Xbox output.
+Host tests passed under MSVC /W4 /WX. Debug x64 UWP and unsigned MSIX build
+passed. No Linux instructions, Linux kernel or desktop session were executed.
+
+ELF and input reference definitions:
+https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/elf.h
+https://raw.githubusercontent.com/torvalds/linux/master/include/uapi/linux/input-event-codes.h
+
+Native host memory increment (2026-11-26)
+----------------------------------------
+NativeRegion adds native CPU-addressable backing distinct from UserMmu and
+GuestMemory. It reserves/commits a private Windows region, can request an
+exact 64 KiB-aligned base, tracks permissions per 4 KiB page, validates
+host copies and uses VirtualProtectFromApp for actual CPU-enforced NONE,
+R, RW and RX protections. There is no RWX mode. RX transitions flush the
+instruction cache. Allocation failures preserve the previous region.
+The caller must quiesce execution before protect/reset/reallocation.
+The 64 MiB per-region cap is not a global or process-wide memory budget.
+This backend is not yet connected to StageElf, UserMmu or a guest task.
+
+The Linux-Xbox manifest now declares codeGeneration, required by the
+documented UWP RX protection path. No exception-interception import or
+undocumented syscall hook is added. The SDK exposes vectored exception
+registration under DESKTOP/SYSTEM/GAMES, not the APP partition; relying on
+that mechanism requires separate platform validation or a different ABI.
+
+NativeRegion tests passed in the desktop test executable:
+  - Zero-filled allocation, range/alignment checks, failed allocation retention.
+  - Real CPU read/write faults on PAGE_NOACCESS and write faults on READONLY.
+  - Sealing a fixed trusted x64 test routine to RX, querying OS protections,
+    executing it on the host CPU, and checking its return value of 42.
+This routine is six bytes (mov eax,42; ret). It is NOT a Linux ELF program,
+a Linux syscall, a kernel boot or evidence of Xbox/AppContainer execution.
+The full host test suite and Debug x64 UWP build also passed.
+
+Completion status and remaining dependencies
+--------------------------------------------
+The native MoCoLinux kernel port and complete desktop are NOT implemented.
+The current project has host facilities and validated experiments only.
+Native host execution of a return instruction does not close these gaps:
+  - A full Linux kernel source/build and new Windows user-mode architecture.
+  - Guest kernel startup, privileged CPU operation replacement, Linux MMU
+    integration, task/context switching and native Linux syscall entry.
+  - Guest process address-space isolation (one Windows region is not isolation),
+    fork/clone/exec/wait/exit, TLS, signals, futexes, scheduling and clocks.
+  - ELF interpreter/PIE/relocations, process stack, argv/envp/auxv and libc.
+  - Linux VFS/root filesystem, block driver, network, terminal and input drivers.
+  - Guest display/DRM/fbdev plumbing, audio, init, X11/Wayland and desktop apps.
+  - Persistent boot/session/reboot validation and actual Xbox execution.
+
+Completion requires observable Linux boot and process logs and a working
+interactive desktop with persistent disk, input and networking on the Xbox.
+The current MSIX and test PASS output do not establish any of those results.
+
+Native memory platform references:
+https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualallocfromapp
+https://learn.microsoft.com/en-us/windows/win32/api/memoryapi/nf-memoryapi-virtualprotectfromapp
+https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-addvectoredexceptionhandler
+
+Native static Linux ELF execution (2026-11-26)
+--------------------------------------------
+RunTrustedStaticElf now joins ELF data staging to NativeRegion backing at
+the ELF's linked addresses and sealed RX code. A MASM Win64-to-Linux entry
+bridge preserves host nonvolatile GPRs, XMM6-15, MXCSR and x87 control state.
+It builds an aligned minimal stack containing argc=1, argv[0], empty envp,
+AT_PAGESZ, AT_ENTRY and AT_NULL. The small guest window stays on the calling
+Windows thread's committed stack; this is not a separate Linux task stack.
+
+Syscall instruction addresses come from exact symbols in the trusted linked
+fixture. Only those 0F 05 sites are replaced with same-size 0F 0B traps.
+Per-image exception metadata registered by RtlAddFunctionTable dispatches
+the controlled illegal-instruction exceptions. No global VEH registration,
+driver, CPU interpreter or dynamic binary translator is used. General CPU
+instructions run directly; Linux syscall ABI emulation occurs in C++.
+RAX/RDI/RSI/RDX/R10/R8/R9 are marshalled to the existing dispatcher;
+RCX/R11 receive the syscall return address/flags. exit/exit_group restore
+the saved host continuation and return the low 8-bit Linux exit status.
+Other owned guest faults terminate the test with a captured fault code.
+Function tables are removed before the native mapping is released.
+
+UserAddressSpace decouples the dispatcher/device copies from UserMmu.
+The native copy adapter validates image ranges using NativeRegion protections
+and allows copies to a bounded, committed portion of the guest stack. Native
+mmap/mprotect/munmap are currently unsupported, while logical UserMmu calls
+retain their prior behavior. TLS and Linux signal delivery are unsupported.
+
+TRUST BOUNDARY: this executor is for controlled developer fixtures only.
+It is NOT a sandbox, nor a safe loader for arbitrary downloaded ELF files.
+It does not discover all syscall sites: a wrong/incomplete profile can leave
+Windows SYSCALL instructions in the image. Native guest code shares the host
+address space and can access host memory. There is no instruction budget,
+preemption or timeout for a looping guest, no full Linux unwind model and no
+general recovery guarantee from a corrupted stack. The app exposes only the
+compiled-in fixture; no file picker or general external-image launch is added.
+
+Reproducible fixture:
+  tests/fixtures/native_smoke.S -- Linux x86-64 assembly, normal syscall ABI.
+  tests/fixtures/Build-NativeSmoke.ps1 -- LLVM clang/lld/nm, static ET_EXEC at
+  0x30000000, explicit syscall labels, generated ELF and embedded image header.
+  tests/native_elf_tests.cpp -- entry/stack, clock_gettime, write, exit; bad
+  syscall profile rejection, undeclared guest UD2 fault and repeat execution.
+The stored ELF is not patched on disk; only the private native mapping changes.
+
+Observed desktop test and registered UWP AppContainer result:
+  status=0; exit=37; syscalls=3; host=0; fault=0
+  Linux ELF x86-64: native write/exit OK
+The fixture also checks argc, entry stack alignment and a valid monotonic
+timespec written to its stack before reporting success. No kernel was booted.
+
+Linux-Xbox integration:
+  Button "Testar ELF Linux" or activation argument "native-smoke".
+  Runs on a worker thread; UI displays output and diagnostic status.
+  The report is persisted as LocalFolder/native-smoke.log.
+  tools/Test-RegisteredNativeSmoke.ps1 activates the registered app and checks
+  a fresh, complete report for the expected exit/syscall/output values.
+  App layout was registered in the PC's existing Windows Developer Mode;
+  no certificate was imported and no Xbox deployment was performed.
+  Full host tests, Debug x64 UWP build and unsigned MSIX generation passed.
+
+Still required for the original Linux OS goal: native kernel architecture,
+isolation, full syscall/process semantics, loader/TLS/libc, real guest devices,
+root filesystem, init and desktop. The ELF diagnostic is evidence of native
+userspace execution only, not MoCoLinux kernel boot or arbitrary Linux apps.
+
+Platform references for the per-image exception mechanism:
+https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtladdfunctiontable
+https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64
+
+
+Linux kernel plus native ELF integration (2026-11-26)
+----------------------------------------------------
+The experimental kernel/ implementation uses upstream LKL Linux 6.12 at
+commit d0f76a77e8c2ca68bd7d96190b8da09040eab072. This is a new architecture
+base, not a completed port of the original MoCoLinux 7.1.5 patches.
+source.lock.json pins the source archive and SHA256. Prepare-LklKernel.ps1
+verifies/extracts it into ignored .native-kernel, generates the LP64/MSVC ABI,
+builds with MSYS GCC and normalizes GNU COFF for Microsoft's linker.
+The resulting kernel object links directly into the x64 UWP app. No MSYS
+runtime DLL is used by the app. Source and build tools remain required.
+
+Host callbacks provide native threads, synchronization, timers, memory and
+scheduler contexts. The diagnostic boots with mem=64M, calls real uname and
+creates/writes/reads a RAMFS file, then halts. This memory setting is kernel
+RAM, not the total application memory budget. The test permits one boot per
+application process; restart the app to repeat it.
+
+KernelSyscalls now connects the trusted native x86-64 ELF fixture to actual
+LKL uname, clock_gettime, openat, read, write, close and lseek. Descriptor slots
+are translated per backend and guest pointers are copied through the native
+address-space adapter. The separate kernel_smoke ELF creates a second file,
+reads it back and compares its contents before exit(43). Its nine syscall
+entries include seven calls forwarded to the real kernel; stdout and exit
+remain handled by the host executor. The Windows CLI probe has verified this
+complete sequence with status=0, exit=43, syscalls=9 and kernel_calls=7.
+
+Build/test entry points:
+- kernel/Prepare-LklKernel.ps1 (MSYS2 /usr GCC, make, bc, Python required)
+- tests/fixtures/Build-KernelSmoke.ps1 (LLVM fixture generation)
+- kernel/build-host.cmd and .native-kernel/host/kernel_boot_probe.exe
+- Linux-Xbox Debug x64 build and tools/Test-RegisteredKernelBoot.ps1
+- tools/Test-NativeHost.cmd and tools/Test-RegisteredNativeSmoke.ps1
+
+The UWP x64 link must disable incremental linking: ILT pointer identities
+break kernel callback comparisons. The LP64 kernel and LLP64 MSVC host use
+an explicitly generated ABI. Scheduler jumps use dedicated x64 assembly.
+The kernel stacktrace walker checks host stack bounds before dereferencing
+frames. The COFF normalizer binds only real unique GNU weak fallbacks and
+rejects unresolved referenced definitions instead of inventing stubs.
+
+Scope remains experimental: trusted embedded static fixtures only. This is
+not a general Linux process manager, sandbox or desktop. General executable
+loading, TLS, signals, clone/fork/exec, process MMU isolation, dynamic linking,
+root filesystem startup, graphics stack and Xbox hardware verification remain
+unfinished. The kernel reports no kernel memory protection and no initial
+console; the fixture uses the host console transport. Existing framebuffer
+and input transports are not yet Linux graphics/input drivers. No full
+MoCoLinux desktop session or console compatibility is claimed by this probe.
+
+Confirmed validation of this integration on the development PC:
+- Debug x64 app builds and packages successfully with MSBuild.
+- Actual registered UWP AppContainer: kernel status=0, boot=0, uname=0,
+  VFS write=31/read=31, halt=0.
+- In that same kernel session a trusted static ELF executes native x86-64
+  instructions and exits 43: 9 syscall entries, 7 forwarded to real LKL
+  (uname, clock_gettime, openat, write, lseek, read, close). Its console output
+  is checked byte-for-byte. The ELF independently verifies its VFS readback.
+- The older standalone ELF diagnostic then passes in the same app process.
+- All existing native host/MMU/device/ELF and D2D pixel readback tests pass.
+Run Linux-Xbox/tools/Test-RegisteredKernelBoot.ps1 with the registered app
+closed; run Test-RegisteredNativeSmoke.ps1 for the independent executor test.
+Local evidence: Linux-Xbox/validation/kernel-boot-appcontainer.log.
+
+Important remaining limitations: this is not a distro boot or desktop. The
+ELF runner accepts trusted, explicitly profiled static fixtures only. It
+shares the application's address space and has no process isolation, TLS,
+fork/clone/exec runtime, preemption or general dynamic linker. LKL reports
+that kernel memory protection is unavailable and there is no initial Linux
+console device. The kernel diagnostic intentionally halts after its checks.
+No Xbox console execution or performance validation has been performed.
+The earlier architecture checklist describes remaining general-process and
+MoCoLinux 7.1.5 work; the new LKL host ABI supplies an experimental alternative
+kernel architecture base, not completion of that entire checklist.
+
+Native anonymous process memory increment (2026-11-26)
+----------------------------------------------------
+The native ELF execution backend now implements anonymous private mmap,
+mprotect and munmap with real VirtualAllocFromApp/VirtualProtectFromApp
+backing. CPU loads/stores use the returned native address. Validated syscall
+copies also recognize these mappings. All mappings are owned by one execution
+and released on exit/fault. The logical UserMmu remains a separate facility.
+
+NativeMappings limits anonymous memory to 64 MiB total and 256 reservations
+per execution (additional to ELF image, kernel RAM and host memory). Page
+sizes are rounded to 4096 bytes. PROT_NONE, READ and READ|WRITE are supported;
+WRITE also permits reading as on x86. Executable anonymous memory is rejected
+because it has no validated syscall profile or registered exception metadata.
+Address hints are advisory and currently ignored. FIXED_NOREPLACE supports
+only Windows 64 KiB reservation alignment; MAP_FIXED, shared and file-backed
+mappings remain unsupported. Partial munmap revokes access and leaves holes
+that mprotect cannot resurrect; backing is retained until the entire
+reservation is unmapped or the execution ends. Operations spanning separate
+reservations and modifying ELF image/stack protections remain unsupported.
+
+Confirmed on the PC in the registered UWP AppContainer:
+ELF status=0; exit=43; syscalls=13; kernel_calls=8.
+The trusted native ELF maps two pages, verifies zero fill with CPU loads,
+writes/reads directly, receives real kernel uname output into mapped memory,
+sets read-only permissions, verifies the data persists, observes EFAULT for
+kernel syscall copy-out to read-only memory, and unmaps both pages. It also
+continues to verify real VFS file I/O. Native host tests additionally verify
+partial unmap holes, read-only copies and executable mapping rejection.
+All previous host tests and the standalone ELF diagnostic pass. Fresh logs
+are in Linux-Xbox/validation. This still provides neither process isolation
+nor fork/exec/TLS/general executable loading, distro boot or a desktop.
+
+
+Persistent native Linux terminal and graphical environment (2026-11-26)
+---------------------------------------------------------------------
+RunLinuxSession(UserDevices&) boots the real Linux 6.12 LKL kernel, validates
+it, executes the built-in Linux ELF environment until its exit command, then
+halts. The interactive session keeps the kernel alive while waiting for
+commands. It shares the once-per-process kernel image with the diagnostic;
+restart Linux-Xbox before a second boot. No CPU interpreter is used.
+
+The freestanding x86-64 Linux userspace sources are user/programs/terminal.c,
+desktop.c and terminal_entry.S. Build-Terminal.ps1 uses LLVM clang/lld to
+produce terminal.elf and its embedded image with the exact syscall profile.
+The app links these bytes, not a Windows replacement shell. Linux syscalls
+handle uname, nanosleep, cwd, directory enumeration, mkdir and regular files.
+The console transport connects the native ELF to XAML command input/output
+with UTF-8. Commands: help, uname, pwd, ls, cd, mkdir, write, cat, echo,
+graphics, desktop, exit. This is a small built-in shell, not Bash or BusyBox.
+
+The desktop command runs the built-in graphical file browser. Its pixels,
+text and controls are computed by Linux ELF instructions. The file list
+comes from Linux getdents64. Clicking NEW FILE creates /desktop-note.txt via
+Linux openat/write/close, refreshes the list and reports the result. TERMINAL
+or Escape returns to the command loop. The graphics command draws a Julia
+fractal. Startup opens the graphical interface; the app's terminal visibility
+button permits viewing the full image. The Iniciar Linux button starts it.
+
+/dev/fb0 is currently a host framebuffer bridge accepting sequential complete
+1280-pixel BGRA rows; it is not a full kernel fbdev driver or mmap/ioctl ABI.
+/dev/input/event0 is a nonblocking host input bridge exposing the 24-byte
+Linux x86-64 input_event layout: ABS_X/Y, left/right/middle buttons, Escape,
+Enter and SYN_REPORT. Other key mappings and ioctls remain unsupported.
+Each read validates the guest destination before consuming an event.
+The normal app forwards pointer and selected keyboard events to this bridge.
+
+Reproducible scripted validation without computer use:
+1. Build kernel using kernel/Prepare-LklKernel.ps1 if its cache is absent.
+2. Build userspace using user/programs/Build-Terminal.ps1 after source changes.
+3. Build Linux-Xbox.vcxproj Debug x64 with MSBuild and register the app layout
+   in Developer Mode if it is not already registered.
+4. Close the registered app and run tools/Test-RegisteredLinuxSession.ps1.
+   The test activates linux-session-test, waits while the Linux ELF sleeps
+   awaiting input, submits commands, enters desktop, sends isolated pointer
+   events at the device transport, creates a file, returns to the shell,
+   reads back its contents, exits and verifies a clean kernel halt.
+5. The app independently renders the resulting Linux framebuffer with D2D,
+   reads the actual D3D backbuffer into a staging resource and writes a BMP.
+   The script validates fresh output, success statuses, 16:9 dimensions and
+   GUI header pixel colors, then exports validation/linux-desktop.png and
+   validation/linux-session-appcontainer.log. This captures the swapchain
+   image, not XAML controls or the Windows desktop. No UI automation is used.
+
+Confirmed Debug x64 UWP AppContainer result on this PC:
+SESSION status=0; terminal=0; exit=0; framebuffer=1; halt=0; render=0.
+The syscall count varies while waiting for input. The GUI-created file's
+contents are checked independently through cat. A 1200x675 rendered GPU
+capture passed proportion and color checks. Native CLI validation of the
+same session also passed. This remains a minimal built-in environment, not
+the original MoCoLinux distro, a general-purpose Linux process runtime,
+X11/Wayland, a window manager or a full desktop application suite. RAMFS data
+is lost on exit; no persistent rootfs is mounted. No Xbox hardware run has
+been verified. Those requirements remain pending in the broader port.
+The scripted UWP session also exercises the actual XAML command submission
+handler and validates UTF-8 echo of terminal-input-acao with cedilla/tilde.
+Script-generated input is isolated from physical pointer/keyboard input during
+this validation. Standalone kernel boot and native ELF diagnostics still pass
+in a fresh app process. Debug and Release x64 builds/package generation passed;
+only the registered Debug layout has been executed on this PC.
+
+Native block driver and persistent /home (2026-11-26)
+---------------------------------------------------
+The session now opens LocalFolder/linux-home.img before boot and mounts its
+Linux filesystem at /home. The image is copied once from the packaged 16 MiB
+Assets/LinuxHomeSeed.img; an existing user image is never reformatted or
+replaced. Root outside /home remains transient RAMFS. Validation uses a
+separate LocalFolder/linux-home-validation.img, never the user's home image.
+
+kernel/native_block.c is compiled into the LKL architecture as moco_disk.o.
+It registers a real Linux gendisk with a synchronous submit_bio path. Reads,
+writes, PREFLUSH, FUA and flush operations cross an explicit fixed-width ABI
+to kernel/lkl_disk.cpp, which uses the bounded, exclusive Windows BlockImage.
+The image is not a replacement filesystem implemented in the host. Linux
+handles filesystem allocation, inodes, directories and file contents.
+Unsupported block operations return NOTSUPP; I/O failures return IOERR.
+
+The small seed uses Minix v3, generated with the installed MSYS2 util-linux
+mkfs.minix by tools/New-LinuxHomeSeed.ps1. The kernel configuration now enables
+MINIX_FS. EXT4 remains enabled for future disk/rootfs work; this seed is not
+an ext4 root filesystem or a distro installation. The seed generator refuses
+to replace an existing output and validates its size and superblock magic.
+It is packaged as deployment content and also copied to the raw build layout
+used by the locally registered app. Full Xbox deployment still needs testing.
+
+The write command and graphical NEW FILE button now call real Linux fsync.
+The graphical file browser prefers /home and creates /home/desktop-note.txt.
+On session exit, the host changes cwd back to /, calls asm-generic sync (81),
+unmounts /home, halts/cleans the kernel and FlushFileBuffers on the image.
+Each result is checked. Linux x86-64 syscall numbers and the kernel's
+asm-generic numbers differ; sync must not use the x86-64 value 162 here.
+Earlier persistence experiments without this sequence failed inode/bitmap
+readback after restart. Those failed images are ignored test artifacts, not
+user data. The explicit fsync/sync/unmount/flush sequence passed subsequent
+independent-process checks. Crash/power-loss durability is not established.
+
+Validated on this PC without computer use:
+- Native CLI: write boot followed by two separate read boots of the same image.
+- Actual registered UWP: tools/Test-RegisteredLinuxPersistence.ps1 starts three
+  separate app processes. The first creates terminal and GUI files; the next
+  two read both before recreating the GUI file, verify contents, exercise the
+  graphical/input path, sync, unmount, halt and flush. Only test-owned, already
+  halted processes are stopped by the script. The normal app must be closed
+  before starting this test.
+- Every pass reported terminal=0, exit=0, framebuffer=1, render=0, mount=0,
+  unmount=0, flush=0, sync=0. The rendered GPU image remained 1200x675 (16:9).
+- Kernel log contains no deleted-inode or I/O-error diagnostics after the fix.
+- Standalone kernel boot and trusted native ELF diagnostics still pass.
+Evidence: Linux-Xbox/validation/linux-persistence-pass-0.log through pass-2.log,
+linux-kernel-persistence.log and linux-desktop.png.
+
+Remaining full-port requirements are unchanged: general Linux process
+execution/TLS/fork/exec, a distro root filesystem, the original MoCoLinux
+desktop/application stack and verification on actual Xbox hardware. This
+increment supplies persistent files to the built-in terminal/graphical shell.
+Independent filesystem check: fsck.minix -a -f -v on a disposable copy of the
+UWP validation image returned 0, counted two regular files and one directory,
+and left the copy's SHA256 unchanged. The -a option was used only on that
+copy because the MSYS read-only invocation attempted a superblock write and
+returned an operational error. No repair or write was applied to the live
+app image. The successful check is in validation/linux-home-fsck.log.
+Final build validation for this increment: Debug -> Release -> Debug builds
+and MSIX package generation passed after isolating XAML generated headers
+under Generated Files/<platform>/<configuration>. The Release executable
+has not been run. The final, non-instrumented kernel also passed three CLI
+image boots; see validation/linux-persistence-native.log. The UWP persistence
+script includes the disposable-copy fsck check and verifies the fresh kernel
+session log contains no deleted-inode, I/O-error, BUG or WARNING diagnostics.
+
+Native execve from the Linux VFS (2026-11-26)
+-------------------------------------------
+The built-in environment now starts from /bin/moco-terminal through the real
+Linux VFS. KernelSyscalls implements a cooperative x86-64 execve frontend:
+it copies/validates path, argv and envp, loads the ELF and matching profile,
+then requests an image replacement. The native exception backend returns to
+the host continuation, unregisters the old function table, releases the old
+image/anonymous mappings and enters the new ELF. Successful execve never
+returns to the old instruction stream. Errors discovered before commitment
+return a negative errno and preserve the old image and descriptors.
+
+This does not call a fake host shell or emulate CPU instructions. Linux
+handles file access, permissions and filesystem reads. Windows supplies the
+native executable mappings and exception continuation. It is still one
+cooperative execution stream in the host process, not a Linux mm_struct/PID
+runtime or isolated native process manager. Host mapping failures after
+commitment can terminate that stream. Fork, clone, wait, signals, TLS and
+multi-process isolation remain unimplemented.
+
+NativeElfArguments now constructs argc, argv, envp and the existing minimal
+AT_PAGESZ/AT_ENTRY/AT_NULL auxiliary vector on the initial Linux stack. Limits:
+32 arguments, 32 environment strings, 4095 bytes per string and 8192 bytes
+combined. Other auxiliaries, dynamic linking and TLS remain unsupported.
+Descriptors opened with O_CLOEXEC are closed only after exec validation;
+other regular and host-transport descriptors survive. A failed exec leaves
+CLOEXEC descriptors open. fcntl-based flag management is not implemented yet.
+
+kernel/elf_exec.* reads ET_EXEC x86-64 static ELF files up to 16 MiB and
+requires an adjacent .moco profile. Binary layout, little endian:
+  8 bytes MOCOELF1; uint64 ELF size; uint64 site count; 32-byte SHA256;
+  uint64 reserved=0; site-count uint64 absolute syscall instruction addresses.
+Site count is 1..128. SHA256, exact file size, ELF staging, executable segment
+membership, unique sites and original 0F05 bytes are checked before use.
+The profile is mismatch detection, not authentication or a sandbox. Only
+trusted, correctly profiled native programs are supported; arbitrary distro
+executables are not yet a supported loading target.
+
+user/programs/New-ExecProfile.ps1 produces a matching profile for an existing
+static Linux ELF using explicit moco_*_site symbols from llvm-nm. It validates
+that each declared address contains SYSCALL in executable file bytes, hashes
+the original ELF, and writes the profile. Build-Terminal.ps1 and the new
+Build-ArgvTest.ps1 also produce these sidecars. It is not instruction scanning.
+A general host-file import/install workflow is still pending.
+
+The terminal adds exec, cp and chmod. cp copies through an exclusive temporary
+file and renames after fsync, preserving the old destination on copy errors;
+it creates mode 0600, so copied executables need chmod 755. This minimal command
+parser separates arguments by spaces and does not implement shell quoting.
+Copying /bin/moco-argv and its .moco sidecar to /home, setting executable mode
+and running `exec /home/moco-argv hello Linux` exercises the VFS loader. The
+program verifies arguments/environment, calls real uname, tests descriptors,
+executes itself from /bin and then replaces itself with a new terminal image.
+
+Confirmed by scripts in the registered Debug x64 UWP AppContainer on this PC:
+- Three successful image replacements per session, with exec=3 in the log.
+- ENOENT for a missing path and EACCES for a non-executable copied file.
+- Rejection of a deliberately changed SHA256, EFAULT for argv address 1 and
+  E2BIG for a 33-element argv; failed exec preserves the caller/CLOEXEC fd.
+- Actual closure of a CLOEXEC fd and successful read from an inherited fd.
+- The second and third app processes execute the existing /home ELF/profile
+  without recopying them, then still pass terminal, GUI, disk and GPU checks.
+- The independent filesystem check passes without repairs or byte changes.
+- Native host regression tests also pass with oversized/NUL argument rejection.
+The standard standalone kernel/ELF diagnostics remain separate validation
+paths. Full MoCoLinux desktop/distro execution and actual Xbox hardware
+verification are still pending.
+The provided freestanding programs compile with -mno-red-zone and
+-fno-stack-protector. Compatibility with the default stack/TLS conventions
+of arbitrary Linux libc binaries has not been established.
+Final evidence for this increment: validation/linux-execve-appcontainer.log,
+linux-kernel-execve.log and linux-execve-native.log. Debug/Release x64 builds
+and package generation passed; execution evidence is from the Debug layout
+registered on this PC, not the console. The original kernel and standalone
+ELF diagnostics also still passed after the new execve path was integrated.
+
+Script-built additional programs and offline installation (2026-11-26)
+-------------------------------------------------------------------
+Linux-Xbox/tools/Build-LinuxProgram.ps1 compiles additional trusted source
+files into a static Linux ELF using clang/lld, the shared SysV entry/syscall
+gate and New-ExecProfile.ps1. No image/header is embedded into Linux-Xbox for
+these programs. Source implements terminal_main(long argc, char **argv,
+char **envp) and uses the provided linux_call helper. The helper is a
+freestanding source-port tool, not a general libc or dynamic-linker toolchain.
+It defaults to a separate fixed image base 0x34000000, disables the red zone
+and stack protector, produces ELF + .moco + build.json with SHA256, and
+supports extra source files and compiler definitions.
+
+Install-LinuxProgram.ps1 opens a closed Linux image through the native host
+kernel executable. LoadHostExecPackage validates bounds, ELF, explicit sites
+and SHA256 before any kernel/image writes. The real Linux kernel then creates
+/home/apps/<name>.new, writes/fsyncs program + program.moco and publishes the
+complete directory using renameat2(RENAME_NOREPLACE). On normal failure it
+removes only files in the new temporary directory it created. Existing
+program names are never replaced. Interrupted .new directories are refused,
+not reused or recursively removed. Program names are 1..32 ASCII letters,
+digits, hyphen or underscore. Use a new name for another version.
+
+Example from the Linux-Xbox workspace, with the app closed:
+  $p = .\tools\Build-LinuxProgram.ps1 -Source my-program.c -Name myapp
+  .\tools\Install-LinuxProgram.ps1 -ElfPath $p.ElfPath -Name myapp
+The default target is the app's existing LocalState/linux-home.img; a new
+image is copied from the seed only if it does not exist. An explicit
+-ImagePath permits other owned images. The installer runs the actual kernel,
+mounts /home, installs, syncs/unmounts and halts. Its image handle is exclusive.
+After starting Linux-Xbox, run: exec /home/apps/myapp/program [arguments].
+Only trusted, correctly profiled programs in the existing static subset are
+supported. The profile remains mismatch detection, not code authentication.
+
+Run-LinuxScript.ps1 also boots this native kernel with a bounded UTF-8 command
+file instead of physical input. Its UserDevices input is explicitly closed
+after queued bytes are consumed. read returns EOF rather than permanent
+EAGAIN, so finite command scripts end without an artificial exit command.
+The terminal executes a final unterminated input line at EOF. Interactive
+GUI event loops still require UWP/input events, not this finite script mode.
+
+Confirmed script-only validation on this PC:
+- Test-RegisteredAdditionalElf.ps1 compiled an independent program at
+  0x34000000 with MOCO_IMPORTED_PROGRAM. Its distinctive message and binary
+  were absent from the app's embedded program images. The external ELF was
+  installed once in the separate validation image and executed through
+  /home/apps/<unique-name>/program in three separate UWP processes, without
+  reinstalling between them. Argument/environment, descriptor, invalid-exec,
+  GUI, GPU pixel, disk and clean-halt checks passed each time.
+- Test-LinuxProgramInstaller.ps1 rejected a changed SHA256 and proved the
+  image's SHA256 was unchanged. It then rejected replacing an existing app
+  with a different valid ELF (install=-17), and a later kernel process still
+  executed the original externally compiled program successfully.
+- Filesystem consistency on a disposable copy passed with unchanged bytes.
+- A finite script and a final line without a newline both reached EOF and
+  returned SCRIPT status=0 with mount/unmount/sync/flush all zero.
+- Native host regression tests include queued-data-before-EOF, EOF return
+  and rejection of input after close; they passed.
+Evidence: validation/linux-import-build.json, linux-import-pass-0.log through
+pass-2.log, linux-installer-safety.log and linux-home-fsck.log.
+
+Kernel session status is separate from the Linux program exit status. The
+installer regression also builds exit_test.c as an independent ELF, installs
+it and executes it through execve. Its exit code 23 is propagated by the CLI
+while SCRIPT status=0, exec=1 and clean shutdown remain successful. Evidence:
+validation/linux-exit-code.log. This prevents a normal nonzero program exit
+from being reported as a kernel failure.
+
+This adds a real development/install path beyond the embedded examples. It
+still does not supply native TLS/fork/clone, Linux process isolation, a distro
+rootfs or the complete original MoCoLinux desktop. Xbox execution is not yet
+verified. Those broader port requirements remain active.
+
+Descriptor duplication and redirection (2026-11-26)
+-------------------------------------------------
+KernelSyscalls now implements x86-64 dup, dup2, dup3 and fcntl F_DUPFD,
+F_DUPFD_CLOEXEC, F_GETFD, F_SETFD, F_GETFL and F_SETFL. Regular-file duplicates
+are real Linux dup descriptors, sharing the kernel open file description,
+offset and status flags. Descriptor-specific close-on-exec is maintained in
+the guest table. dup clears it; dup3/F_DUPFD_CLOEXEC can set it. Failed dup
+does not close a target. Successful exec closes marked descriptors at all
+indices, including standard streams; failed exec retains them.
+
+The 64-slot table now permits closing/reopening/duplicating stdin, stdout
+and stderr. Host console open descriptions can be aliased and restored;
+read/write then follow the selected descriptor rather than its index.
+openat returns the lowest free slot, including 0..2. Framebuffer transport
+duplicates share their row offset and event-device duplicates drain the same
+input queue. This remains one cooperative guest stream; no fork or isolated
+process table is supplied by these descriptor operations.
+
+Transport flag changes and locking commands remain unsupported. Real kernel
+files pass F_GETFL/F_SETFL into Linux. This does not add blocking console
+semantics, a terminal line discipline or a kernel fbdev/evdev driver.
+
+tools/Test-LinuxDescriptors.ps1 builds a separate native ELF and verifies
+shared offsets, shared O_APPEND changes, independent FD_CLOEXEC, dup2 target
+replacement, invalid requests preserving a target, lowest-free open,
+stdin/stdout redirection, exhaustion/cleanup and three exec transitions.
+It runs against a disposable image in the native CLI and installs another
+copy in the UWP validation image. UWP then executes the same ELF before
+running terminal, graphics, desktop, GPU readback and clean shutdown checks.
+Both runs and filesystem consistency checks passed on this PC. Evidence:
+validation/linux-descriptors.log and linux-descriptors-appcontainer.log.
+No computer input automation was used. Xbox hardware remains unverified.
+
+Linux pipes and poll-driven terminal/desktop input (2026-11-26)
+------------------------------------------------------------
+KernelSyscalls translates x86-64 pipe/pipe2 into Linux asm-generic pipe2.
+Both endpoints belong to the real Linux kernel, including nonblocking I/O,
+shared queues, duplication, file flags, EOF and hangup behavior. Guest slots
+are allocated as a pair; an insufficient table leaves both unassigned. A
+failed guest copy closes both newly created kernel descriptors. CLOEXEC is
+applied to both guest slots and honored by the existing exec frontend.
+
+poll and ppoll accept up to 64 entries. Kernel descriptors are translated
+before real Linux ppoll readiness checks. Console, framebuffer and staged
+input-event transports contribute their own readiness masks; negative
+entries are ignored and invalid positive descriptors report POLLNVAL.
+The mixed wait checks readiness with zero-timeout kernel ppoll and sleeps
+through real kernel nanosleep in slices of at most 10 ms. This is a bridge
+wait loop, not an interrupt-driven host-to-kernel device wakeup mechanism.
+Finite timeouts use monotonic deadlines and ppoll updates the guest timeout.
+Non-null ppoll signal masks return EOPNOTSUPP: Linux user signal delivery and
+signal interruption are still pending. No fork/clone capability is implied.
+
+The native ELF terminal now waits on stdin with poll rather than retrying
+read with explicit sleeps. The graphical ELF uses the same interface for
+/dev/input/event0. Poll stages complete Linux input records without consuming
+them from the guest's view; read consumes the pending record. The UWP script
+waits for desktop readiness before supplying events, so its successful
+create-file/return-to-terminal flow also exercises waking this wait loop.
+
+tools/Test-LinuxPipes.ps1 builds and installs an independent pipe_test.c ELF
+and runs it in the CLI and registered UWP AppContainer. Confirmed tests cover
+data flow, nonblocking empty reads, readiness, finite poll/ppoll timeout,
+remaining timeout, HUP and drained EOF, dup lifetime, legacy pipe, invalid
+flags/pointers, insufficient pair slots, and CLOEXEC/read-end inheritance
+across exec. Both sessions end with three exec transitions and clean disk
+sync/unmount/flush. UWP then checks terminal, GUI-created files and 16:9 GPU
+readback; filesystem checks on disposable copies report no repair.
+Evidence: validation/linux-pipes.log and linux-pipes-appcontainer.log.
+Test-NativeHost.cmd additionally verifies console readiness before/after
+data, EOF and output-buffer saturation. These tests passed on this PC.
+General Linux processes, TLS, signals, distro userspace and the full original
+MoCoLinux desktop remain unfinished. No Xbox hardware execution is claimed.
+
+Native x86-64 FS TLS and static ELF TLS templates (2026-11-26)
+-----------------------------------------------------------
+The native frontend now handles arch_prctl ARCH_SET_FS/ARCH_GET_FS using
+actual RDFSBASE/WRFSBASE instructions, only after Windows reports
+PF_RDWRFSGSBASE_AVAILABLE. Without that feature these operations return
+EOPNOTSUPP; there is no CPU instruction emulation fallback. Windows GS is
+never modified, and ARCH_SET_GS/ARCH_GET_GS remain unsupported. SET_FS rejects
+addresses outside the current low user range; GET_FS uses checked guest
+copies. The supported guest convention changes FS through arch_prctl,
+not direct guest WRFSBASE instructions.
+
+Each native image saves the host FS base and enters with guest FS zero.
+The language handler restores host FS before servicing guest syscalls, then
+reinstates the guest value before resuming its CPU context. Exit, exec and
+guest faults restore host FS. Exec starts a fresh guest FS context. No host
+kernel-mode code or Windows GS/TEB replacement is involved.
+
+StageElf accepts one bounded PT_TLS template in a static ET_EXEC image.
+It validates file/memory sizes, alignment, duplicate segments and backing by
+a readable PT_LOAD. A mapped program-header table is required for TLS images.
+The initial stack now supplies AT_PHDR/AT_PHENT/AT_PHNUM when that table is
+mapped, alongside AT_PAGESZ and AT_ENTRY. PT_TLS is not mapped a second time
+or silently initialized as host TLS: the Linux userspace runtime allocates,
+copies and zero-fills its template and installs its thread pointer.
+
+tools/Test-LinuxTls.ps1 builds an external ELF containing actual compiler
+__thread variables with local-exec accesses. The ELF finds PT_TLS through the
+auxiliary vector, initializes its block, sets FS, checks initial data and
+zero fill, updates variables across repeated kernel waits, and execs itself
+to verify FS reset before returning to the terminal. This passed in the
+native CLI and registered UWP AppContainer, followed by the real terminal,
+GUI file creation, 16:9 GPU readback and clean filesystem shutdown checks.
+Evidence: validation/linux-tls.log and linux-tls-appcontainer.log.
+Disassembly includes native FS-relative negative-offset variable accesses.
+
+Test-NativeHost.cmd additionally sets a nonzero host FS sentinel and verifies
+it survives both successful native execution and an undeclared UD2 guest
+fault. Loader tests cover valid and malformed/duplicate TLS metadata. These
+checks passed on this PC. Static TLS support is no longer wholly absent,
+but a general libc/dynamic-loader runtime, pthreads/clone, signals and process
+isolation are still pending. FSGSBASE availability on Xbox remains untested.
+References: Microsoft IsProcessorFeaturePresent (feature 22) and the Linux
+kernel x86 FS/GS userspace documentation:
+https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-isprocessorfeaturepresent
+https://www.kernel.org/doc/html/v5.11/x86/x86_64/fsgs.html
+
+Static musl userspace source port (2026-11-26)
+--------------------------------------------
+Linux-Xbox/tools/Build-LinuxLibc.ps1 downloads the official musl 1.2.6 source
+archive and checks SHA256
+d585fd3b613c66151fc3249e8ed44f77020cb5e6c1e635a616d3f9f82460512a.
+It builds Linux ELF objects with clang/lld through MSYS build tools, with
+the red zone and stack protector disabled for libc itself. No MSYS runtime
+or Windows DLL substitutes for musl inside the guest. The installed static
+library, headers, CRT objects, copyright and build provenance live under
+.native-kernel/musl-native. Source and build caches remain outside the app.
+
+The explicit source port changes x86-64 inline/assembly syscall instructions
+into calls to musl_syscall_gate.S. That private gate retains Linux register
+arguments and has one declared syscall-site symbol for the existing .moco
+profile. It is not an executable instruction scan or support for arbitrary
+unmodified distro binaries. All code still executes natively on the CPU.
+The full static library is built, but only the tested syscall subset works;
+unimplemented calls continue to fail rather than pretending to succeed.
+
+Build-LinuxProgram.ps1 -Libc compiles normal C programs with main, the real
+musl CRT and libc.a, enables strong stack protection on application C code,
+and generates the normal ELF/profile/build.json plus MUSL-COPYRIGHT. Example:
+  .\tools\Build-LinuxLibc.ps1
+  $p = .\tools\Build-LinuxProgram.ps1 -Libc -Source my-program.c -Name myapp
+  .\tools\Install-LinuxProgram.ps1 -ElfPath $p.ElfPath -Name myapp
+  # In Linux-Xbox: exec /home/apps/myapp/program
+This remains a trusted static source-port workflow requiring native FS TLS.
+The auxiliary vector does not yet provide the full normal Linux environment
+(including AT_RANDOM); general libc, signals, pthreads and dynamic loading
+are not established by this increment.
+
+KernelSyscalls now handles open/creat through its checked openat path and
+readv/writev through checked iovec copies (up to 1024 vectors, 1 MiB total
+for kernel files). Kernel endpoints receive one actual Linux readv/writev
+operation, preserving vector boundaries and kernel pipe write semantics.
+Console/device transports use bounded per-vector reads/writes and preserve
+partial results. Guest pointers never pass directly into LKL as host buffers.
+
+tools/Test-LinuxLibc.ps1 builds a normal ELF with musl CRT startup, main and
+compiler TLS. It verifies malloc/realloc/calloc, memset/strlen, errno, uname,
+printf/fflush, fopen/fprintf/rewind/fgets/fclose, fsync and self exec followed
+by a fresh terminal. It passed in the CLI and two separate UWP processes.
+The second UWP process read the previous musl-written file before replacing
+it. Terminal, GUI file creation and GPU readback then passed, with clean disk
+sync/unmount/flush and no filesystem repairs. Evidence:
+validation/linux-libc.log and linux-libc-pass-0.log/1.log.
+The pipe regression now also uses real writev/readv with multiple buffers
+and checks invalid vector arrays/counts. Fork/clone, process isolation, broad
+Linux userspace/desktop compatibility and Xbox hardware validation remain
+unfinished. This source port does not claim that all musl APIs are supported.
+
+Linux filesystem metadata and directory-relative operations (2026-11-26)
+---------------------------------------------------------------------
+KernelSyscalls now implements stat/lstat/fstat/newfstatat/statx. All queries
+use real Linux statx with checked local buffers. The fixed 256-byte statx
+UAPI can be copied to the x86-64 guest; older calls explicitly convert it to
+the 144-byte x86-64 stat ABI, including timestamps, link count, permissions,
+file size and encoded device numbers. LKL's asm-generic stat layout is never
+mistaken for the guest x86-64 layout. stat_abi.h asserts sizes/offsets.
+
+openat now maps real guest directory descriptors instead of accepting only
+AT_FDCWD. Absolute paths correctly ignore an invalid supplied dirfd, while
+relative paths reject it. The same mapping is used by new mkdirat/unlinkat,
+link/linkat, symlink/symlinkat, readlink/readlinkat, renameat/renameat2 and
+access/faccessat/faccessat2 support. fchmod and ftruncate operate on actual
+kernel descriptors. Synthetic console/framebuffer/event transports are not
+registered kernel device metadata providers by this change.
+
+Path strings and output buffers are checked/copied at the bridge. readlink
+returns raw target bytes without adding NUL and uses a bounded 64 KiB host
+buffer. Linux handles symlink traversal, dangling links, hardlink counts,
+permission updates, directory file offsets and rename/unlink semantics.
+The new operations do not implement process isolation or bypass filesystem
+permission checks.
+
+tools/Test-LinuxFilesystem.ps1 builds a normal musl ELF using stat/statx,
+fstatat, directory-relative open, fchmod/ftruncate, access, hardlinks,
+symlinks, readlink, rename, fdopendir/readdir and exec. It checks ABI values,
+following vs not following links, missing/dangling targets, invalid flags,
+descriptors and pointers, absolute-path dirfd semantics, AT_EMPTY_PATH and
+link removal. Native CLI and UWP validation passed, followed by normal
+terminal/GUI/GPU and clean filesystem shutdown checks. The script also runs
+a second UWP process to verify size, mode and link count before recreating
+its fixtures. Evidence is in validation/linux-filesystem.log and
+linux-filesystem-pass-0.log/1.log. This is filesystem compatibility progress;
+BusyBox, a general shell/process runtime and the original desktop are not
+yet established by these tests. Broader port work remains active.
+
+Packaged BusyBox utilities and ash shell (2026-11-26)
+-------------------------------------------------
+Build-LinuxBusyBox.ps1 builds BusyBox 1.37.0 from the official source archive
+(SHA256 3311dff32e746499f4df0d5df04d7eb396382d7e108bb9250e7b519b837043a4)
+with the source-port musl. BusyBox C sources are not replaced with host
+commands. The checked config enables ash/sh, cat, echo, false, head, ls, pwd,
+true, uname and wc. Upstream standalone/nofork support permits its supported
+nofork applets to run in ash without child creation. This does not implement
+fork, pipelines, job control or arbitrary external commands from ash.
+
+The compiler wrapper distinguishes relocatable intermediate links from
+final executable links. It supplies musl CRT/libc and the declared syscall
+gate only at the final link, disables the red zone, and uses a fixed native
+ELF image base. The resulting ELF/profile, BusyBox license, musl copyright,
+config and provenance are copied into Assets/LinuxUserspace and deployed
+in Debug/Release MSIX and registered raw layouts. Rebuilding userspace is
+explicit through tools/Build-LinuxBusyBox.ps1.
+
+The app validates this packaged ELF/profile before boot and installs it into
+the actual Linux RAM filesystem as /bin/busybox for each session. Existing
+/home images and user-installed program names are preserved. The terminal
+announces the available command:
+  exec /bin/busybox sh
+Other examples: exec /bin/busybox ls -l /home, or exec /bin/busybox cat FILE.
+The native shell also supports exec -a NAME PATH ARGS for multicall binaries
+installed at generic program paths. Successful exec still replaces the old
+image; it does not create an isolated child or resume the previous shell.
+
+Standard console input is now blocking by default at the kernel bridge.
+It sleeps through actual Linux nanosleep while the host transport is empty,
+and F_SETFL can toggle O_NONBLOCK for that shared console input description.
+This lets ash wait for commands arriving later from XAML. argv/environment
+strings are writable as Linux programs expect; unwind/handler metadata
+remains protected. The libc regression now mutates/restores both kinds of
+strings before its existing allocation/file/exec checks.
+
+Test-RegisteredLinuxScript.ps1 activates the registered app through COM,
+sends bounded ASCII lines at 500 ms intervals inside the validation session,
+and closes input after the last line. It uses no keyboard/mouse automation,
+rejects stale logs and validates clean shutdown before stopping only its
+owned halted app. Test-LinuxBusyBox.ps1 validated list/ls/cat/head/wc/uname
+in the CLI and packaged list/ls/cat, nonzero false exit, and ash in UWP.
+Ash consumed delayed commands and read input, expanded variables, ran a
+loop and called a nofork uname. Files survived independent kernel boots.
+Evidence: validation/linux-busybox-cli.log, linux-busybox-*-appcontainer.log.
+The normal libc, GUI/GPU and three-process persistence regressions also
+passed with the packaged userspace enabled.
+
+One initial UWP cat invocation returned terminal=-8 (101 syscalls) before
+fault addresses were recorded. It did not reproduce in ten fresh cat
+processes or the complete later BusyBox suite. Its cause is not established;
+this is not claimed fixed. Native guest reports now include exception code,
+instruction and access address to diagnose recurrence. See
+validation/linux-busybox-intermittent-note.txt and cat-repeat-0..9 logs.
+The port remains experimental: process creation/isolation, signals,
+general distro userspace and the complete original desktop are unfinished,
+and no Xbox hardware validation is claimed.
+
+Cooperative native process identity and basic signals (2026-11-26)
+----------------------------------------------------------------
+NativeProcessState retains one guest process identity across exec, separate
+from the Windows PID and the LKL thread serving host calls. The current
+single-process namespace exposes PID/TID 1000 and parent 0 through getpid,
+gettid, getppid and set_tid_address. A clear-child-tid word is registered and
+cleared on exit when accessible; no futex wake or thread creation is supplied.
+The state belongs to KernelSyscalls and is shared by its successive ELF
+images. It is preparation for process support, not fork/clone or isolation.
+
+The native frontend implements rt_sigaction, rt_sigprocmask, rt_sigpending,
+self kill/tkill/tgkill and rt_sigreturn for simple x86-64 handlers with an ELF
+restorer. Standard pending signals coalesce. Masks cannot block KILL/STOP.
+Handlers can nest (up to eight native contexts); default self-masking,
+SA_NODEFER, SA_RESETHAND and ignored/default dispositions are represented.
+Unsupported siginfo/alternate-stack handlers, realtime delivery and
+stop/continue signals return EOPNOTSUPP. Other process targets return ESRCH.
+No external asynchronous delivery, preemption, timers, syscall interruption,
+general SA_RESTART policy or job control is claimed.
+
+Delivery saves the actual Windows CPU context, then resumes a small native
+trampoline which builds the guest handler return address only AFTER Windows
+exception dispatch has returned. Writing below interrupted guest RSP from
+the C++ language handler would corrupt active host exception frames. The
+ELF restorer's declared syscall gate invokes rt_sigreturn, restoring registers,
+SIMD context, RSP/RIP and the saved signal mask. Windows FS restoration and
+guest TLS handling remain in place. The basic handler path does not provide
+a Linux ucontext/siginfo frame or nonlocal siglongjmp semantics.
+
+Installed basic SEGV/ILL handlers can receive native access/illegal-opcode
+exceptions. A SEGV handler can change actual OS page protection with mprotect
+and return to retry the exact faulting CPU instruction. Unhandled faults keep
+the existing diagnostic error path. Default terminating signals instead
+report a distinct signal number and the conventional 128+signal exit value;
+they do not turn successful kernel shutdown into a kernel failure.
+
+Exec retains identity, mask, pending signals and ignored dispositions, resets
+user handlers and clears the old clear-child-tid registration. The signal
+regression verifies native nested handlers, blocked/pending coalescence,
+sigreturn, SIMD restoration after a handler clobbers XMM0, TLS in handlers,
+RESETHAND, unmaskable bits, bad pointers/arguments and unsupported flags.
+It also writes through a real read-only CPU mapping, repairs it in a SEGV
+handler and verifies the retried instruction stored the value. Self exec
+checks reset/preserved state, then returns to terminal and GUI validation.
+Test-LinuxSignals.ps1 passed in the CLI and UWP, including default TERM
+exit=143/signal=15 with a clean kernel halt and filesystem checks.
+Evidence: validation/linux-signals.log, linux-signals-appcontainer.log and
+linux-signals-terminate-appcontainer.log. General Linux process/signal support
+and the broader desktop/Xbox requirements remain unfinished.
+
+BusyBox now also includes its upstream nofork kill applet. The registered
+ash test installs a USR1 trap, executes kill -USR1 $$, verifies the trap ran,
+prints PID 1000, then continues normally. This passed with delayed UWP
+console input; the signal was handled by BusyBox's actual ELF code, not a
+host shell. Test-LinuxBusyBox.ps1 retains this case and the result is saved
+as validation/linux-busybox-signal-appcontainer.log.
+
+Native memory banks and cooperative CPU continuation (2026-11-27)
+----------------------------------------------------------------
+NativeRegion can capture data and per-page permissions (including latent
+PROT_NONE contents), restore an empty region at its exact original virtual
+address, or apply another image without releasing the existing reservation.
+Install transitions through RW, never RWX, and reapplies R/RW/NONE/RX runs.
+Failed in-place installation attempts rollback; failed rollback releases the
+region. NativeMappings snapshots preserve anonymous mapping presence, distinguish
+munmap holes from mapped PROT_NONE pages, and reject malformed/overlapping images.
+Empty-bank restoration is all-or-empty on address collision. In-place switching
+requires the same allocation extents, preallocates bookkeeping and retains the
+virtual reservations. Copies are eager, not COW. Callers must stop native users.
+These primitives do not provide separate Windows address spaces or fork yet.
+
+The native ELF runner now implements sched_yield by leaving the guest, returning
+to its root C++ execution loop, and resuming the saved CPU CONTEXT. It snapshots
+only guest bytes at/above interrupted RSP; supported ELFs must use no red zone.
+The assembly re-entry checks the root save-frame address, commits scratch pages,
+restores guest bytes at identical addresses and calls RtlRestoreContext from a
+lower temporary stack so Windows does not overwrite live guest return addresses.
+It preserves the host nonvolatile registers, guest FS/TLS and nested signal state.
+A rejected continuation returns a controlled host error. The fixed-size owned
+CONTEXT supports x64/SSE; variable-size AVX/XSTATE is not implemented. Copying the
+exception's XSTATE flag without its adjacent state caused STATUS_INVALID_PARAMETER
+in the initial diagnostic and was corrected by declaring only the owned context.
+The current 16 KiB guest stack bound remains. There is still one active process;
+this is a prerequisite for a scheduler, not general fork/clone/wait support.
+
+Validation: Test-NativeHost.cmd tests RX code banks, real CPU protection faults,
+PROT_NONE contents, independent data, holes and collision cleanup. The native
+smoke activation also tests code/data banks inside the PC UWP AppContainer.
+Test-LinuxYield.ps1 compiles a real musl ELF and verifies 146 successful CPU
+resumptions, nested stack frames, heap bytes, FS TLS, XMM0 and yielding inside a
+signal handler, with clean kernel/disk shutdown in both CLI and UWP. Logs:
+validation/native-banks-appcontainer.log, native-banks-persistence.log,
+linux-yield.log and linux-yield-appcontainer.log. Xbox hardware validation,
+multiple process scheduling/isolation and the full original desktop remain open.
+The final continuation regression reports resumes=146 in both CLI and UWP.
+Test-LinuxSignals.ps1 then passed after this runner change, including signal
+context return, fault repair and default TERM. Three new UWP persistence boots
+also passed terminal/GUI GPU readback and fsck without repairs. Debug and Release
+x64 MSIX builds completed successfully. Additional evidence:
+validation/native-resume-host.log, native-resume-signals.log,
+native-resume-persistence.log, native-resume-debug-build.log and
+native-resume-release-build.log. These are PC results, not console results.
+
+Process resource cloning for native fork (2026-11-27)
+--------------------------------------------------
+KernelSyscalls::CloneForFork creates an independently owned guest descriptor
+table. Each real Linux FD is duplicated with the kernel's dup syscall; failed
+cloning destroys all successfully duplicated references. CLOEXEC flags are
+copied as independent guest descriptor flags, while kernel open-file offsets,
+status flags and synthetic framebuffer offsets remain shared. Console O_NONBLOCK
+and queued input-event records now live in a shared input-description object.
+The child inherits signal actions and mask, has a distinct PID/parent PID, and
+starts with no pending signals or clear-child-tid registration. Invalid/self
+PIDs and cloning with an exec image pending are rejected. PID allocation and
+uniqueness belong to the future scheduler, not this backend method.
+
+The dedicated kernel-boot diagnostic checks these objects against the real
+Linux VFS: parent reads ab, child reads cd, parent reads ef; closing the parent's
+FD leaves the child's reference valid; child FD_CLOEXEC changes leave the parent
+flag unchanged; console O_NONBLOCK is shared. A pipe stays writable through the
+child after the parent closes its writer and reports EOF after the child is
+destroyed. Child destruction leaves the parent's remaining file alias usable.
+It also verifies copied/reset signal state and PID/parent identity. The result
+is fork_state=0 in validation/linux-fork-state-cli.log and
+validation/linux-fork-state-appcontainer.log. Terminal runs do not execute this
+probe (forkState=-38). Descriptor and pipe ELF regressions passed CLI and UWP.
+
+This resource-cloning API does not yet implement the Linux fork/clone syscall,
+CPU scheduling, child exec, wait/zombie lifecycle or per-process cwd activation.
+It prepares those resources for the previously implemented native memory banks
+and CPU continuations. The full desktop and Xbox hardware requirements remain
+unfinished; these validations ran on the Windows PC AppContainer.
+The queued-input regression consumes EV_KEY in the parent before cloning,
+then reads the already queued EV_SYN from the child, proving the pending
+record queue is shared as well as the underlying host device. The reusable
+script is tools/Test-LinuxForkState.ps1. It checks CLI and UWP reports and
+stops only its own app after verified kernel halt. Debug x64 was rebuilt with
+the final probe. Descriptor/pipe evidence is saved in
+validation/linux-fork-state-descriptors.log and linux-fork-state-pipes.log.
+Final x64 Debug and Release MSIX builds passed. The BusyBox regression passed
+with delayed console input, USR1 shell trap and expected exit=1 from false;
+fsck found no repairs and unchanged disk bytes. A test-harness race was also
+fixed: Get-Content may return null between ReplaceExisting and completion of
+the asynchronous report write, so the script keeps polling the same live
+activation instead of dereferencing an empty report. Evidence:
+validation/linux-fork-state-busybox.log and linux-fork-state-release-build.log.
+
+Independent current directories for frontend processes (2026-11-27)
+-----------------------------------------------------------------
+KernelSyscalls now owns a private O_PATH|O_DIRECTORY reference to its cwd.
+CloneForFork duplicates that reference instead of inheriting whichever LKL
+cwd happens to be active. Before Invoke, the cooperative frontend reactivates
+its directory with real kernel fchdir. This also tolerates intervening direct
+kernel calls changing LKL's host-task cwd. This context bookkeeping is excluded
+from Calls(), which counts guest service calls. It assumes the existing one
+native execution thread; it is not parallel LKL fs_struct isolation.
+
+chdir opens the target directory first and installs it only after fchdir succeeds.
+New fchdir support duplicates the guest directory FD before replacing the private
+reference, so closing the original guest FD does not invalidate cwd. Failed
+paths, bad FDs and non-directory FDs preserve the old reference. References
+survive directory rename; cwd is not reconstructed from saved pathname strings.
+All private descriptors are closed on backend destruction, including partial
+clone failure. cwd is retained across frontend exec with the backend object.
+
+The dedicated fork-state diagnostic now verifies child cwd inheritance,
+independent parent/child chdir, fchdir followed by FD close, rename of the child's
+current directory, unchanged cwd on failed operations and actual relative VFS
+file I/O in both directories. It passed in the native CLI and PC AppContainer.
+Evidence: validation/linux-cwd-cli.log, linux-cwd-appcontainer-suite.log,
+linux-cwd-filesystem.log and linux-cwd-persistence.log. Filesystem ELF regression
+and three terminal/GUI boots passed, including GPU readback and fsck without
+repair. This removes the previous cwd limitation of CloneForFork; native
+fork/clone/wait CPU scheduling and the full original desktop remain unfinished.
+Final Debug and Release x64 MSIX builds completed after the cwd changes:
+validation/linux-cwd-debug-build.log and linux-cwd-release-build.log. No Xbox
+console execution was performed in this increment.
+
+Different anonymous mapping sets in native memory banks (2026-11-27)
+------------------------------------------------------------------
+NativeMappings::SwitchBank now activates images with different whole-reservation
+sets. It retains the union of virtual reservations, protects inactive regions
+NONE and omits inactive extents from Capture and checked guest copies. Thus
+another Windows allocation cannot steal an inactive bank's original address.
+munmap in retained mode deactivates pages without releasing the reservation.
+An empty bank deactivates all mappings. Apply uses this path after retained mode
+has been enabled; the earlier fixed-layout behavior remains for ordinary users.
+
+New incoming reservations and all allocating bookkeeping are prepared before
+existing mappings are changed. Address collisions clean up every newly prepared
+reservation; failed installation attempts restore prior contents/protections,
+and failed rollback clears the pool. Caller quiescence is still required.
+Anonymous mmap can reuse a completely inactive reservation of the same size,
+including exact-address requests: it installs zero contents and fresh permissions.
+Saved images of other processes remain independent copies and recover their
+original contents when reactivated. This is eager banking, not COW or isolation
+between Windows processes. The pool is bounded to 64 MiB and 256 extents across
+all its banks, and Reset releases all reservations. Images with overlapping but
+different reservation geometries are still rejected; reservation splitting,
+coalescing and scheduler-driven lifetime reclamation are not implemented.
+
+Test-NativeHost.cmd passed real CPU faults on inactive pages, differing map sets,
+empty banks, retained addresses, readonly restoration, zeroed exact reuse,
+independent saved contents and failed-switch preservation. A collision after
+preparing an earlier incoming reservation verifies that reservation was released.
+The native smoke diagnostic also switches differing banks in the PC AppContainer.
+Evidence: validation/native-variable-banks-host.log and
+native-variable-banks-appcontainer.log. This prepares process switching but is
+not an implementation of fork/clone/wait; their scheduler integration and the
+full original desktop remain unfinished.
+After this change, Test-LinuxSignals.ps1 passed CLI/UWP native handlers,
+protection-fault repair, exec state and default TERM, with filesystem checks
+without repair (validation/native-variable-banks-signals.log). Final Debug and
+Release x64 MSIX builds completed successfully; build logs use the prefix
+validation/native-variable-banks- and suffix debug-build.log/release-build.log.
+No Xbox console execution was performed.
+
+First native cooperative fork/wait scheduler (2026-11-27)
+-------------------------------------------------------
+The ELF runner now executes multiple cooperative processes of the same trusted
+static image. Native fork (x86-64 syscall 57) clones the backend descriptor/cwd
+and signal state, snapshots native image/mmap/stack contents and resumes the
+child with RAX=0 and the parent with the child PID. Children run real x64 CPU
+instructions using the existing declared syscall gates, not CPU emulation.
+Each task retains FS TLS, x64/SSE CONTEXT and nested signal frames. A single
+physical image, registered exception handler and Windows worker stack are
+reused; quiescent memory banks and assembly re-entry restore the selected task.
+sched_yield performs round-robin switching. The single-process yield fast path
+remains and passed its existing 146-resumption regression.
+
+wait4 (61), used by musl waitpid, supports specific children or -1, normal exit
+status, terminating signal status, WNOHANG, ECHILD and retry after EFAULT without
+consuming the zombie. Waiting parents are suspended while runnable children
+continue. Status pointers on a saved guest stack update that task's saved bytes,
+while heap/image pointers update the activated bank. Child exit releases its
+kernel descriptors immediately, records the wait status, notifies SIGCHLD and
+releases image snapshot storage. Explicit SIGCHLD ignore and SA_NOCLDWAIT collect
+the exiting child automatically. Nested forks retain correct parent identity.
+The pool holds at most eight process slots including zombies, returns EAGAIN
+at capacity and reuses reaped slots. Backends without cloning return ENOSYS.
+
+Test-LinuxFork.ps1 builds a real musl ELF and passed in CLI and PC UWP. It checks
+parent/child stack, globals, heap, TLS and mmap independence at identical virtual
+addresses; differing maps and child munmap; shared real file offsets; independent
+cwd; wait status on both stack and heap; bad status pointer retry; nonblocking
+wait; native child SEGV; nested child/grandchild identity and waits; SIGCHLD;
+eight-slot exhaustion/reuse; and no-zombie signal dispositions. After reaping,
+the parent execs the terminal. An invalid SIGCHLD handler also terminates the
+root with signal=11/exit=139 and clean kernel/disk shutdown. Test evidence:
+validation/linux-fork-cli.log, linux-fork-appcontainer.log,
+linux-fork-termination-appcontainer.log and linux-fork-suite.log.
+
+This remains an initial scheduler, not general Linux process support. Child
+exec and root exec with outstanding peers return EOPNOTSUPP before descriptor
+or image changes; the regression verifies failed child exec preserves CLOEXEC.
+clone/vfork, rusage, group waits/job control, orphan/reparent lifecycle, cross-PID
+signals, asynchronous preemption and scheduler-aware blocking I/O remain open.
+A blocking backend call can still block the sole worker. Root exit ends the
+session and destroys outstanding tasks. Existing trusted/no-red-zone/16 KiB
+stack/x64-SSE and anonymous bank geometry/pool limits still apply. There is no
+security boundary against trusted native code accessing other host memory.
+The full original desktop and Xbox hardware execution remain unverified.
+
+Regression evidence after scheduler integration: validation/native-fork-host.log,
+native-fork-yield.log, native-fork-signals.log and native-fork-persistence.log.
+Native host tests, TLS/SIMD yield, signal/fault repair and three UWP terminal/GUI
+boots passed, with GPU readback and filesystem checks without repairs.
+The final fork regression reports resumes=503 with exec=2 in both CLI and UWP.
+The invalid-handler UWP case reports status=0, exit=139, signal=11 and a clean
+halt/unmount/sync/flush. Final host regression passed. Debug x64 MSIX build
+completed; Release build evidence is validation/native-fork-release-build.log.
+
+Scheduler-aware pipe, poll and console waits (2026-11-27)
+-------------------------------------------------------
+The native backend now cooperates with the scheduler for real FD read/write and
+readv/writev, poll/ppoll and blocking console input. A blocking real operation
+runs once with O_NONBLOCK temporarily enabled on its kernel open description;
+original flags are restored before any task switch. EAGAIN then suspends the
+calling native task with its original syscall CONTEXT, arguments and stack.
+A user descriptor already in O_NONBLOCK retains ordinary immediate EAGAIN.
+Positive partial transfers return immediately and are never replayed. Console
+readv fallback also returns an already completed prefix if a later vector waits.
+Checked read buffers are validated before consuming kernel input.
+
+The scheduler checks kernel ppoll readiness and synthetic console/input readiness
+without activating or consuming guest buffers. It resumes a task only when its
+interest is ready (including EOF/HUP/error), then retries the declared native
+syscall gate. If all runnable tasks wait for I/O, it checks readiness with a
+1 ms host sleep between passes. poll/ppoll retain an absolute monotonic deadline
+across suspension, including zero-descriptor waits and ppoll remaining-time
+writeback. No guest syscall ever directly executes Windows syscall numbers.
+Private status-flag/readiness bookkeeping is excluded from guest service Calls().
+
+Pending handlers are delivered after a retried I/O syscall completes. Full
+EINTR/SA_RESTART behavior, asynchronous interruption, blocking FIFO open, other
+blocking syscalls and preemption remain unfinished. Blocking nanosleep is not
+yet a scheduler timer. The current bridge's conservative checked-buffer bounds
+also do not implement every Linux partial-fault copy semantic. This extends the
+initial fork scheduler; it does not establish general shell pipelines or child
+exec, clone/vfork, orphan lifecycle, cross-PID signals or the complete desktop.
+
+Test-LinuxProcessIo.ps1 passed in the native CLI and PC UWP AppContainer with
+real musl code: child/parent blocking pipe request-response without manual yield;
+256 KiB writev/readv transfer with pipe-full backpressure; shared flags restored;
+EOF after writers close; poll wakeup; 40 ms poll and 20 ms ppoll deadlines;
+nonblocking EAGAIN; EFAULT without consuming queued data; and delayed console
+readv/EOF. The UWP report recorded 22 CPU resumptions and clean kernel/disk
+shutdown. Logs: validation/linux-process-io-cli.log,
+linux-process-io-appcontainer.log and linux-process-io-suite.log.
+Existing pipe and BusyBox delayed-input/signal suites passed as well; evidence
+is validation/linux-io-pipes.log and linux-io-busybox.log. Host regression passed
+in validation/linux-io-host.log. These are PC results, not Xbox console evidence.
+Final validation also passed the kernel/resource-state diagnostic (kernel_calls=8,
+fork_state=0), the complete native fork suite and three new terminal/GUI
+persistence boots with GPU readback and unchanged fsck copies. Logs:
+validation/linux-io-kernel-state.log, linux-io-fork.log and
+linux-io-persistence.log. Final Debug and Release x64 MSIX builds completed
+successfully (linux-io-debug-build.log and linux-io-release-build.log).
+
+Overlapping executable image reservations for child exec (2026-11-27)
+------------------------------------------------------------------
+The live ELF runner now backs its image through NativeImageRegion, using fixed
+64 KiB Windows reservation cells instead of one indivisible allocation. Its
+snapshot format remains NativeRegion::Image, but activation supports a different
+base/extent, including overlapping images with different sizes. Original cells
+remain reserved and inactive cells become PAGE_NOACCESS. This removes the image
+geometry obstacle to preparing a child's replacement ELF while keeping its
+parent's virtual addresses. Anonymous mapping banks remain a separate pool.
+
+A target is validated and all new cells are prepared before existing contents
+change. A collision releases every new cell and leaves the active image intact.
+Installation transitions writable cells to their requested R/RW/NONE/RX access,
+flushes instructions through the native protection API and never requests RWX.
+Failed installation restores the previous image; failed rollback releases the
+pool. Cross-cell checked copies validate the whole current image range before
+copying; protections retain 4 KiB granularity. Snapshots preserve PROT_NONE data.
+The cell union remains bounded to 64 MiB and is released by Reset/destruction.
+All mutations require quiescent native users. This is not process isolation or
+COW, and does not unify executable and anonymous reservation ownership.
+
+Host regression passed execution of RX images after shrinking, growing and
+shifting overlapping extents, parent data/protection restoration, inactive CPU
+access faults and cleanup after a collision on a later newly prepared cell.
+The dedicated UWP native diagnostic also switched overlapping images and ran
+their actual x64 routines. Existing trusted ELF execution, fork/wait and signal
+regressions passed against this backing implementation, including native fault
+repair and kernel/disk shutdown. Evidence:
+validation/native-image-pool-host.log, native-image-pool-appcontainer.log,
+native-image-pool-fork.log and native-image-pool-signals.log.
+
+Child exec is still rejected until per-task image preparation, instruction-site
+profiles/unwind-table selection and transactional exec commit are connected to
+the scheduler. In particular, a failed replacement must not close CLOEXEC FDs
+or discard the old task. clone/vfork, the full original desktop and Xbox hardware
+validation also remain unfinished. These tests ran on the Windows PC.
+Final validation passed scheduler-aware I/O and three new terminal/GUI
+persistence boots with GPU readback and filesystem checks without repairs
+(validation/native-image-pool-io.log and native-image-pool-persistence.log).
+Debug and Release x64 MSIX builds completed successfully; build logs use
+validation/native-image-pool-debug-build.log and native-image-pool-release-build.log.
+The new header is also listed in the Visual Studio project.
+
+Native exec inside the cooperative process scheduler (2026-11-27)
+----------------------------------------------------------------
+Each task now retains its own NativeProgram: entry, argument/auxv metadata,
+validated syscall-site profile, executable ranges, signal thunk and Windows
+unwind records. PrepareNativeImage builds an image without running it. Selection
+restores that task's image/mappings, switches the registered function table while
+native execution is stopped, restores its profile/TLS/stack or starts a fresh
+ELF entry. Distinct static ET_EXEC programs can overlap with different extents.
+Fork shares the immutable NativeProgram descriptor while copying mutable banks.
+
+execve now runs inside the scheduler for both the root and children, including
+when peers are alive. KernelSyscalls first stages a validated candidate without
+closing CLOEXEC FDs. The scheduler snapshots the old task, prepares the new image,
+captures its bank and only then calls CommitExec and resets exec signal/TLS state.
+Recoverable preparation failure restores the old image/context and returns a
+Linux errno. The old image, TLS and CLOEXEC flags survived forced native address
+collisions in both the root and a child. This does not prove recovery from every
+host OOM/protection failure; unrecoverable restore/registration errors still abort
+the session. Successful exec clears prior image fault diagnostics. execCount
+records all successful image replacements, and kernel session reports aggregate
+it instead of relying on the old outer image-replacement loop.
+
+Inactive anonymous reservations and executable cells are now reclaimed only
+when no runnable task snapshot refers to them. This allows a failed child's
+collision map to disappear after exit and a replacement ELF to use those virtual
+addresses later. The regression also maps a former child-only ELF extent in the
+parent after the child exits, proving that executable reservation was released.
+Live parent image/mapping references remain pinned. The two pools still do not
+provide fully general shared ownership of executable/anonymous overlapping maps.
+
+Test-LinuxChildExec.ps1 passed CLI and PC UWP with two real musl ELFs at the same
+base, the child having a 1 MiB BSS. It verifies fresh argv/env/TLS/zero-fill,
+preserved PID/parent/cwd/file descriptions and signal mask/ignored actions,
+reset user handlers, successful CLOEXEC closure only in the child, parent native
+continuation and wait status, and recoverable failed native allocation before
+commit. Evidence: validation/linux-child-exec-cli.log,
+linux-child-exec-appcontainer.log and linux-child-exec-suite.log.
+
+Test-LinuxShellProcesses.ps1 passed actual BusyBox ash operations in UWP: a
+three-stage pipe returning 16 bytes, command substitution, redirected persistent
+file output, external cat and external false with status 1. The report has
+exec=8/resumes=39 and clean kernel/unmount/sync/flush. This supersedes the earlier
+child-exec and basic-pipeline restrictions. Evidence:
+validation/linux-child-exec-shell-processes.log and linux-child-exec-shell-suite.log.
+The first two-stage pipeline is also in linux-child-exec-pipeline.log.
+
+Native host regression, signal/fault-repair/exec regression and three terminal/GUI
+persistence boots passed. Debug and Release x64 MSIX builds completed. Logs:
+validation/linux-child-exec-host.log, linux-child-exec-signals.log,
+linux-child-exec-persistence.log, linux-child-exec-debug-build.log and
+linux-child-exec-release-build.log. Tests are PC AppContainer evidence only.
+clone/vfork, general thread/shared-memory semantics, job control, asynchronous
+signal/preemption completeness, arbitrary dynamic distributions, the full original
+MoCoLinux desktop and Xbox console execution remain unfinished.
+
+Cooperative nanosleep and clock_nanosleep (2026-11-27)
+----------------------------------------------------
+Native nanosleep (35) and clock_nanosleep (230) now suspend the calling task
+through the scheduler's wait mechanism instead of blocking the single worker.
+Relative sleeps retain one monotonic host deadline across retries. Absolute
+CLOCK_REALTIME, CLOCK_MONOTONIC and CLOCK_BOOTTIME requests compare against the
+corresponding real Linux clock using clock_gettime (asm-generic 113), preserving
+the clock domain rather than treating a Linux absolute time as a host timestamp.
+An expired/zero target returns immediately. CPU-time sleep clocks are explicitly
+unsupported; malformed times/flags/addresses are rejected and relative deadlines
+outside the host tick range return EOVERFLOW. Noncooperative backend clients
+retain the real kernel nanosleep/clock_nanosleep fallback (101/115).
+
+Successful waits leave the remaining-time buffer unchanged, including absolute
+waits. Signal interruption, EINTR/SA_RESTART and asynchronous cancellation are
+still not implemented: the existing retry policy completes the blocked syscall
+before running pending handlers. Host polling remains at approximately 1 ms when
+no process is runnable; these tests do not establish real-time scheduling accuracy
+or Xbox suspension/wake behavior.
+
+Test-LinuxTimers.ps1 passed native CLI and PC UWP with a musl ELF. A child sleeps
+500 ms through raw nanosleep while the parent sends a timestamp before that
+sleep expires and executes twelve independent sleeps of its own. The child
+checks the timestamp, elapsed time and private data after resumption. The test
+also covers relative/absolute monotonic, realtime and boottime requests, past
+and zero targets, unchanged rem, invalid times/flags/pointers, unsupported CPU
+clocks and overflow. Evidence: validation/linux-timers-cli.log,
+linux-timers-appcontainer.log and linux-timers-suite.log.
+
+The continuation regression exposed an obsolete assumption that total session
+resumptions equal sched_yield calls. Internal exec and delayed console I/O add a
+legitimate resumption before the test ELF runs. NativeElfResult now records
+accepted yields separately; reports aggregate both yields and total resumes.
+Test-LinuxYield.ps1 still requires exactly 146 yields and successful program
+checks, plus at least 146 CPU resumptions in UWP. The CLI remains exactly
+resumes=146/yields=146; UWP reports resumes=147/yields=146 with the console wait.
+Evidence: validation/linux-timers-yield.log and linux-yield-appcontainer.log.
+
+Scheduler-aware I/O, BusyBox external commands/pipelines and three terminal/GUI
+persistence boots passed after the change. Host regression and Debug/Release x64
+MSIX builds passed. Logs use validation/linux-timers-io.log, linux-timers-shell.log,
+linux-timers-persistence.log, linux-timers-host.log, linux-timers-debug-build.log
+and linux-timers-release-build.log. General clone/vfork/thread support, complete
+signals/job control, the original full MoCoLinux desktop and console hardware
+validation remain unfinished. All current validation used scripts on the PC.
+
+Real eventfd/timerfd and native FS recovery (2026-11-27)
+------------------------------------------------------
+The pinned Linux 6.12 LKL configuration now explicitly enables CONFIG_EVENTFD
+and CONFIG_TIMERFD. Kernel build #8 includes both real kernel implementations.
+The x64 bridge translates eventfd/eventfd2, timerfd_create, timerfd_settime and
+timerfd_gettime to their asm-generic Linux syscalls. Descriptor allocation,
+duplication, fork, CLOEXEC and scheduler-aware reads/poll use the existing real
+kernel descriptor machinery. itimerspec input/output is copied across the ABI;
+an invalid old-value output is rejected before changing an armed timer.
+Object/configuration hashes and the pinned source revision are recorded in
+validation/linux-fd-events-kernel-provenance.json.
+
+Test-LinuxEventTimerFd.ps1 covers counters, semaphore mode, dup/shared state,
+blocking parent/child wakeup, periodic/absolute timers, polling, disarm, output
+EFAULT rollback and inheritance across native exec. Evidence is in
+validation/linux-fd-events-cli.log and linux-fd-events-appcontainer.log.
+
+A shell regression fault at BusyBox __errno_location exposed a Windows FS-base
+lifetime problem. The standalone tests/fs_context_probe.cpp observed FS reset
+to zero 32 times in 1,000 Sleep/context-switch checks; isolated RtlRestoreContext
+and APC checks preserved it. This is an OS context-switch issue, not evidence
+that the guest's logical TLS base was intentionally cleared. Diagnostics now
+include logical/observed FS bases and a separate fs_repairs counter.
+
+For an access violation with observed FS zero and a nonzero logical guest FS,
+the native exception handler checks the faulting registered executable
+instruction's FS segment prefix and the rebased address against guest memory.
+Only then does it resume through an RX trampoline that restores FS after Windows
+exception-context restoration and retries the original instruction. The stub
+preserves general registers and flags, with its target/base in a separate RW
+metadata page. It does not change executable code or emulate the instruction.
+Repeated identical failed repairs are bounded. Per-image recovery metadata is
+retained across native fork, task selection and exec alongside unwind tables.
+Non-FS faults retain the signal/protection-fault path. This handles observed
+zero-base loss; it does not promise recovery from arbitrary nonzero FS corruption.
+
+Test-LinuxTlsRecovery.ps1 deliberately clears hardware FS before 1,002 native
+TLS loads/stores, including a negative offset, while retaining the logical base.
+CLI and PC UWP both reported exactly 1,002 repairs, correct data and clean kernel
+shutdown. Evidence: validation/linux-tls-recovery-cli.log,
+linux-tls-recovery-appcontainer.log and linux-tls-recovery-suite.log. The native
+host regression and full signal/real protection-fault-repair tests also passed
+(linux-tls-host.log and linux-tls-signals-suite.log). Twelve shell sessions before
+the fix did not reproduce the original intermittent failure; that result alone
+does not establish correctness. The deterministic injected-loss test provides
+direct recovery evidence.
+
+After recovery was added, Test-LinuxShellStress.ps1 completed twelve independent
+PC AppContainer shell sessions (eight exec transitions each) without a fault.
+These sessions did not require an FS repair; the injected-loss fixture remains
+the direct evidence for that path. Eventfd/timerfd regression passed again, and
+three terminal/GUI boots passed disk persistence, clean shutdown and GPU pixel
+readback. Debug and Release x64 builds completed with zero warnings/errors.
+Logs: validation/linux-fs-after-suite.log, linux-fs-after-0.log through
+linux-fs-after-11.log, linux-tls-fd-events-suite.log, linux-tls-persistence.log,
+linux-tls-debug-build.log and linux-tls-release-build.log. The Windows FS probe
+can be rerun with tools/Probe-WindowsFsContext.cmd; observations may vary across
+Windows versions and scheduling conditions. No computer-use automation was used.
+The complete original desktop, clone/vfork/general threading, full signals/job
+control, arbitrary dynamic Linux binaries and Xbox hardware validation remain
+unfinished.
+
+Native epoll bridge (2026-11-27)
+--------------------------------
+The x64 frontend now implements epoll_create/create1, epoll_ctl, epoll_wait,
+epoll_pwait and epoll_pwait2 using the real Linux eventpoll implementation
+(asm-generic syscalls 20/21/22). Kernel build #8 already has CONFIG_EPOLL=y;
+the preparation script now explicitly enables and verifies that option.
+Guest/kernel events use the packed x86-64 12-byte layout, preserving all 64 data
+bits. Wait output is validated before a kernel call can consume an edge or
+disable an ONESHOT watch. Native waits yield cooperatively, probe readiness
+without consuming events, and retain the original timeout deadline on retry.
+pwait2 accepts nanosecond timespec timeouts. Signal-mask arguments are currently
+rejected with EOPNOTSUPP: atomic mask changes and EINTR/SA_RESTART remain pending.
+Each wait is limited to 1,024 output events. Synthetic console/framebuffer/input
+descriptors do not expose kernel poll files and epoll_ctl returns EPERM for them;
+poll/ppoll retain their existing synthetic-device readiness support.
+
+An internal open-description identity follows dup/fork and is discarded on last
+close or CLOEXEC. Each epoll interest retains its own stable kernel descriptor
+because the backend's per-process duplicates have different actual numbers.
+Registration keys combine the guest descriptor number and open description,
+allowing duplicate watches and descriptor-number reuse. Shared instance metadata
+lets a fork child modify/delete the parent's existing interest. Weak identities
+and a registry pruned before backend I/O release hidden references on last close,
+including watches held only by another process or nested epoll. This is necessary
+to preserve pipe EOF and avoid stale ready events. Registry access relies on the
+current serialized native scheduler; general concurrent threads are not supported.
+
+Test-LinuxEpoll.ps1 runs a musl ELF with real CPU execution and native exec. CLI
+and PC AppContainer passed LT/ET/ONESHOT delivery/rearm, full data payloads,
+duplicate watches, last-close cleanup, descriptor reuse, shared fork modifications
+and wakeup, cross-process watched-pipe EOF, nested readiness/cycle rejection,
+timerfd wakeup, finite/infinite waits, pwait/pwait2, EFAULT without consuming an
+ONESHOT event, exec inheritance and CLOEXEC. Logs: validation/linux-epoll-cli.log,
+linux-epoll-appcontainer.log and linux-epoll-suite.log. These are experimental
+native-process tests on the PC, not proof of a complete desktop or Xbox execution.
+
+Process-resource cloning, BusyBox shell pipelines/substitution/redirection and
+three independent terminal/GUI persistence boots passed after the bridge change.
+The latter includes GPU pixel readback and clean filesystem sync/unmount/flush.
+Debug and Release x64 builds passed with zero warnings/errors. Evidence:
+validation/linux-epoll-fork-state.log, linux-epoll-shell.log,
+linux-epoll-persistence.log, linux-epoll-debug-build.log and
+linux-epoll-release-build.log. Full desktop integration, general threads,
+complete signal interruption/job control and Xbox hardware validation remain open.
+
+Native AF_UNIX sockets (2026-11-27)
+----------------------------------
+Kernel build #9 enables CONFIG_NET=y and CONFIG_UNIX=y while INET and IPV6 remain
+disabled. The source extractor now includes drivers/net/loopback.c, required by
+NET even without an external network device. Preparation upgrades older cached
+subsets from the hash-verified pinned archive; missing-only upgrades preserve
+existing source patches. No Windows socket emulation or host network adapter is
+used. Kernel/config hashes are in validation/linux-unix-kernel-provenance.json.
+
+The x64 bridge now implements socket/socketpair, bind, listen, connect,
+accept/accept4, sendto/recvfrom (also used by musl send/recv), shutdown,
+getsockname/getpeername and getsockopt/setsockopt. All created descriptors use
+the same native-process table, dup/fork open-description identity and CLOEXEC
+rules as existing files/events. The syscall transport now forwards all six Linux
+arguments. sockaddr and 32-bit socklen_t values are copied between guest and
+kernel buffers. FIONREAD and FIONBIO also operate on real kernel descriptors.
+
+Blocking accept/send/receive/connect use the cooperative I/O mechanism, restoring
+the shared O_NONBLOCK status before a context switch. MSG_DONTWAIT preserves an
+immediate EAGAIN; positive partial writes return once and are not replayed.
+Receive output and accept address buffers are validated before the kernel can
+consume a message or connection. MSG_PEEK and MSG_TRUNC retain kernel record
+semantics, including a reported datagram/packet length larger than the user buffer.
+Pathname sockets use the process's existing cwd; abstract names are copied with
+embedded NUL bytes and explicit lengths.
+
+Test-LinuxUnixSockets.ps1 passed in CLI and PC UWP with Linux build #9. Its musl
+ELF covers stream, seqpacket and datagram sockets; nonblocking/CLOEXEC flags;
+buffer options and ioctl; peek/truncation; invalid receive/accept output without
+consuming input; dup/shared descriptions; shutdown/EOF and MSG_NOSIGNAL/EPIPE;
+a 256 KiB patterned transfer with a small send buffer and native parent/child
+scheduling; pathname listen/connect, epoll readiness, blocking accept, peer names;
+abstract datagram source addresses; and native exec inheritance/CLOEXEC. Reports
+show exit=0, exec=2 and clean sync/unmount/flush. Logs:
+validation/linux-unix-cli.log, linux-unix-appcontainer.log, linux-unix-suite.log,
+linux-unix-kernel-build.log and linux-unix-bridge-compile.log.
+
+The first fixture exceeded the existing 16 KiB guest stack registration through
+large local buffers; pointer validation correctly rejected those stack addresses.
+The transfer buffers now live in the ELF data/BSS bank. The production stack
+limit is unchanged and must be expanded for larger applications.
+
+Scope remains experimental: only AF_UNIX creation is exposed; sockaddr buffers
+are bounded to 128 bytes and individual send/receive buffers to 1 MiB. sendmsg,
+recvmsg and ancillary/SCM_RIGHTS descriptor passing are not implemented.
+MSG_WAITALL, socket receive-low-water/timeout setters and process-credential
+options explicitly return EOPNOTSUPP until scheduler/process semantics are ported.
+Full socket signal interruption and SIGPIPE delivery to native processes remain
+unfinished; the EPIPE test uses MSG_NOSIGNAL. TCP/IP, general threads, arbitrary
+dynamic binaries, the full original desktop and Xbox hardware execution remain
+unverified or unfinished. Validation uses scripts on the PC AppContainer.
+
+Native sendmsg/recvmsg and SCM_RIGHTS (2026-11-27)
+------------------------------------------------
+The x64 message bridge now translates the 56-byte msghdr, 16-byte iovec and
+64-bit-aligned cmsghdr layouts to real Linux sendmsg/recvmsg (211/212). It copies
+scatter/gather payloads, optional UNIX names and control buffers through the
+guest address space. Receive outputs are validated and descriptor metadata is
+allocated before kernel consumption. Blocking message calls use the existing
+cooperative readiness/retry path; MSG_DONTWAIT, MSG_PEEK, MSG_TRUNC and
+MSG_CMSG_CLOEXEC preserve their corresponding kernel behavior. Positive partial
+results return once; MSG_WAITALL still explicitly returns EOPNOTSUPP.
+
+SCM_RIGHTS translates guest descriptor numbers to real kernel descriptors on
+send and installs fresh process-local numbers on receive. A transit registry
+preserves open-description identity and native epoll metadata. Synthetic console/framebuffer/input
+descriptors cannot be sent. Shared offsets are maintained by the real Linux
+open file description, including duplicate descriptors in one control message.
+The receiver's CLOEXEC flag is independent of the sender's descriptor flags.
+
+Kernel build #10 adds a private negative-number host service that pins a live
+file with fget, reports its identity and reference count excluding that temporary
+pin, and releases it with fput inside the LKL task context. Guest syscalls do not
+map to this service. The syscall table bounds check now precedes indexing for
+this dispatch. The host retains stable transit anchors, counts its hidden epoll
+watch/control references, and prunes records when no native descriptor or queued
+kernel message retains the file. Thus closing the sender before receipt preserves
+the registration, while discarding control data releases the last reference and
+allows pipe EOF. Remaining records are released before the last backend is
+destroyed and before kernel shutdown. The registry relies on the serialized
+native scheduler, like the existing epoll registry.
+
+Receive control capacity is reduced to the number of available guest descriptor
+slots, using CMSG_LEN rather than padded CMSG_SPACE to avoid accepting an extra
+FD into alignment padding. The real kernel closes excess descriptors and sets
+MSG_CTRUNC. Ordinary messages with no control data allocate no receiver FD
+metadata. Scalar SOL_SOCKET options now have an explicit supported set; options
+with nested pointers, credentials, PIDFD results or unsupported ancillary output
+return EOPNOTSUPP pending dedicated translation. This avoids exposing internal
+kernel FD numbers through options such as SO_PEERPIDFD.
+
+Test-LinuxMessages.ps1 passed in CLI and PC UWP. Its native musl ELF exercises:
+scatter/gather; passing duplicate file descriptions, eventfd and an epoll
+instance after all originals close; fork reception, shared offsets and surviving
+epoll readiness; MSG_PEEK duplicated rights; per-receiver CLOEXEC; real exec with
+one retained FD and one closed FD; invalid output without consuming rights;
+discarded rights and pipe EOF; full FD table and partial control truncation;
+payload MSG_TRUNC; blocking message wakeup; and 300 discard/cleanup cycles, more
+than the registry's 256-entry bound. Reports show exit=0, exec=2 and clean kernel
+sync/unmount/flush. Filesystem checks required no repair or byte changes.
+Evidence: validation/linux-scm-cli.log, linux-scm-appcontainer.log,
+linux-scm-suite.log, linux-scm-kernel-build.log,
+linux-scm-kernel-provenance.json and linux-scm-patch-idempotent.log.
+
+Socket regression, BusyBox pipelines/substitution/redirection and three
+terminal/GUI persistence boots also passed, including GPU readback. Debug and
+Release x64 builds passed with zero warnings/errors. Logs:
+validation/linux-scm-unix-regression.log, linux-scm-shell.log,
+linux-scm-persistence.log, linux-scm-debug-build.log and
+linux-scm-release-build.log.
+
+Current bounds are 1,024 iovecs, 1 MiB of payload, 128 address bytes, 64 KiB of
+control input and 256 live transit records. Only SOL_SOCKET/SCM_RIGHTS ancillary
+input is supported. Cyclic socket-in-socket rights queues are not yet integrated
+with UNIX garbage collection; anchors can retain such cycles until session
+teardown. Credentials, complete signals/job control, general threads, larger
+guest stacks, arbitrary dynamic binaries, the original full desktop and physical
+Xbox validation remain unfinished. All validation above used scripts on the PC.
+
+Larger native process stacks (2026-11-27)
+----------------------------------------
+RunTrustedStaticElf now executes its complete native session on a dedicated
+Windows thread with a 16 MiB stack reservation. It joins that thread before
+returning, including its FLS/LKL host-task cleanup, so caller-owned ELF buffers,
+profiles, arguments, backend and devices remain live. Linux execution still uses
+the actual x64 CPU and an ordinary Windows stack within TEB bounds. This is not
+CPU emulation, an independent Linux thread implementation or a sandbox.
+
+The registered guest stack range and continuation buffer increase from 16 KiB
+to 8 MiB, including startup arguments. NativeState carries the byte count at the
+assembly-checked offset 96. Assembly probes Windows guard pages one page at a
+time, and resume probes an additional 64 KiB below the guest before reinstating
+saved bytes. RtlRestoreContext continues to execute below the restored guest
+stack. Native syscall copies, suspension validation and wait-status writes use
+the same capacity instead of the old fixed 16 KiB range. ELF metadata offsets
+with the same numeric value are unchanged.
+
+Before probing, the worker checks the Windows stack allocation reservation with
+VirtualQuery and requires space for the guest, scratch and host margin. Thread
+creation/reservation failures return a native host error. The caller's original
+FS base is restored after joining because a Windows wait can reset a custom FS
+base. The worker independently retains the existing host/guest FS restoration
+and fault-recovery paths. Test-NativeHost.cmd verifies a nonzero caller FS after
+guest success and a guest fault; ordinary protection/copy/ELF tests also passed.
+
+Test-LinuxLargeStack.ps1 passed CLI and PC UWP. Its musl ELF uses 48 nested
+128 KiB frames plus a 1 MiB local I/O buffer (approximately 7 MiB), writes and
+reads that buffer through real Linux VFS, then forks and interleaves parent/child
+continuations with different stack/TLS values. A signal handler adds a 64 KiB
+local frame while deeply nested; parent frames remain intact after child exit
+and full unwind. Native exec then initializes fresh TLS and uses a 2 MiB local
+frame across a yield. Both reports show exit=0, exec=2, 25 yields and clean
+sync/unmount/flush. Filesystem checks required no repair or byte changes.
+Evidence: validation/linux-stack-cli.log, linux-stack-appcontainer.log,
+linux-stack-suite.log and linux-stack-host.log.
+
+Resource cloning, SCM_RIGHTS, 1,002 deterministic FS repairs, BusyBox external
+commands/pipelines and three terminal/GUI persistence boots passed after moving
+the session to its worker. This also exercises backend use across the caller and
+LKL host tasks, and GPU pixel readback. Debug/Release x64 builds completed with
+zero warnings/errors. Logs: validation/linux-stack-fork-state.log,
+linux-stack-messages.log, linux-stack-tls.log, linux-stack-shell.log,
+linux-stack-persistence.log, linux-stack-debug-build.log and
+linux-stack-release-build.log.
+
+The 8 MiB range bounds registered copies and snapshots; a separate Linux stack
+guard/fault-growth policy is not implemented. Guest CPU accesses remain trusted
+and Windows ultimately enforces its stack reservation. Probing commits roughly
+8 MiB of host stack per session; continuation storage reserves another 8 MiB and
+each saved native task can retain up to that amount. The 16 MiB reservation is
+virtual address space, not an additional 16 MiB physical allocation. General
+Linux threads/clone, cyclic UNIX-rights garbage collection, full dynamic desktop
+compatibility and physical Xbox execution remain unfinished. No computer-use
+automation was used.
+
+Private-memory clone/clone3 processes (2026-11-27)
+------------------------------------------------
+The native syscall gate now handles x64 clone (56) and clone3 (435) through the
+same cooperative process scheduler as fork (57). Supported requests create a
+process with a copied image, anonymous mappings and stack; independent frontend
+descriptor tables retain shared Linux open descriptions and the existing cwd
+and signal inheritance. The child returns zero and the parent receives its PID.
+Exit notification is currently SIGCHLD only, and child_stack must be zero so the
+existing registered Windows stack can be copied and resumed safely.
+
+CLONE_PARENT_SETTID, CLONE_CHILD_SETTID, CLONE_CHILD_CLEARTID and CLONE_SETTLS are
+supported with private memory. TID stores write the saved parent's or child's
+bank, including live stack bytes, ELF data and anonymous mapping snapshots;
+cross-page writes validate every target page before copying. This prevents host
+scheduler frames from being mistaken for the suspended Linux stack and avoids
+putting parent-only stores into the child's private copy. Linux's best-effort
+parent/child put_user behavior is retained for invalid TID addresses. Child TLS
+uses the requested x64 FS base; the parent's base remains unchanged. Clear-TID
+uses the existing exit path and still does not provide a futex wake.
+
+clone3 reads its argument structure from the saved live stack when appropriate,
+instead of reading Windows frames that have replaced that address range. Other
+input uses the current validated image/mappings. Sizes below 64 return EINVAL;
+above 4,096 return E2BIG. Known 64/80/88-byte layouts are zero extended, and
+nonzero unknown trailing bytes return E2BIG. Invalid pointers return EFAULT.
+Signal/stack combinations and dependencies of SIGHAND/THREAD are checked before
+creation. Unsupported shared-resource flags, namespace/PIDFD/TID-array requests,
+alternate stacks and non-SIGCHLD notification return EOPNOTSUPP. No unsupported
+request silently creates an ordinary fork instead.
+
+Test-LinuxClone.ps1 passed in CLI and PC UWP with a freestanding native Linux ELF.
+It checks parent stack/global child TIDs, parent-only/child-only bank writes,
+getpid/getppid, a cross-page anonymous parent-TID output, clone3 child stack TID,
+explicit child FS TLS and unchanged parent FS, child exit/wait, minimum and
+extended clone3 layouts, best-effort invalid TID stores, malformed structures,
+unsupported flags/alternate stacks and invalid TLS. Reports show exit=0, exec=1,
+clean sync/unmount/flush and no CPU fault. Logs:
+validation/linux-clone-cli.log, linux-clone-appcontainer.log and
+linux-clone-suite.log.
+
+The 7 MiB stack/fork/signal/exec regression, BusyBox pipelines/substitution and
+three terminal/GUI persistence boots passed. Debug and Release x64 builds
+completed with zero warnings/errors. Evidence:
+validation/linux-clone-large-stack.log, linux-clone-shell.log,
+linux-clone-persistence.log, linux-clone-debug-build.log and
+linux-clone-release-build.log. This remains cooperative private-memory process
+creation; CLONE_VM/FILES/FS/SIGHAND/THREAD, alternate native thread stacks,
+vfork, general futexes, complete desktop compatibility and physical Xbox
+validation remain unfinished. All current validation uses scripts on the PC.
+
+CLONE_FILES tables and stable blocked-I/O descriptions (2026-11-27)
+-----------------------------------------------------------------
+Native clone/clone3 now accept CLONE_FILES (0x400) with the existing private-memory
+process forms. KernelSyscalls owns a reference-counted frontend FileTable instead
+of separate per-backend arrays. It includes descriptor bindings, FD_CLOEXEC bits,
+open-description identities, synthetic offsets and epoll instance metadata. A
+shared clone uses the same table, so close/open/dup and per-FD flags are immediately
+visible to both processes. Ordinary fork duplicates kernel descriptor ownership
+into a separate table while retaining shared open descriptions. The last table
+owner closes its real descriptors; an exiting child does not invalidate a table
+still used by its parent. Cwd and memory remain private in this increment.
+
+Exec now separates a shared table before applying CLOEXEC. CopyFiles duplicates
+all ownership into a temporary table with RAII cleanup; allocation/dup errors
+return before replacing the original table. UserSyscallBackend::CommitExec now
+returns an error, and the scheduler only publishes the prepared image after a
+successful commit. An exec lookup/preparation failure therefore preserves the
+existing sharing and descriptor bindings. Closing CLOEXEC or opening/closing FDs
+in the successful new image does not modify another process's original table.
+
+Shared tables expose a race absent with private fork tables: another process can
+close/reuse a guest FD while a syscall is waiting. Cooperative real-kernel I/O
+now retains a private duplicate and its identity through EAGAIN retries, and
+read/write/vector/socket service lookups use that description for the in-flight
+syscall. The binding currently in the shared table is not temporarily overwritten.
+Epoll waits similarly retain the original instance and metadata. Readiness probes
+use the retained FD, and the pin is released after completion/error or backend
+destruction. New syscalls subsequently see the replacement table binding. These
+bookkeeping duplicates do not increment the guest kernel-call counter.
+
+Test-LinuxCloneFiles.ps1 passed CLI and PC UWP with a musl ELF. Checks include
+legacy clone and clone3 sharing, close/open visibility, dup2 and FD flag updates,
+last-owner lifetime, an ordinary fork's separate table, failed-exec sharing,
+successful exec/CLOEXEC separation and private post-exec descriptor changes.
+Deterministic races suspend a parent read or epoll wait, then let the child close
+and replace that FD number: the pending call observes the old pipe/epoll, while
+the next syscall observes the replacement. Parent descriptors remain valid after
+the child exits. Reports show exit=0, exec=2, no CPU fault and clean filesystem
+sync/unmount/flush. Logs: validation/linux-clone-files-cli.log,
+linux-clone-files-appcontainer.log and linux-clone-files-suite.log.
+
+Resource-cloning, SCM_RIGHTS (including 300 cleanup cycles), blocking/vector pipe
+I/O and poll, BusyBox pipelines/substitution/redirection and three terminal/GUI
+persistence boots passed after the refactor. GPU pixel readback passed and
+filesystem checks required no repairs or byte changes. Debug/Release x64 builds
+completed with zero warnings/errors. Evidence:
+validation/linux-clone-files-fork-state.log, linux-clone-files-messages.log,
+linux-clone-files-io.log, linux-clone-files-shell.log,
+linux-clone-files-persistence.log, linux-clone-files-debug-build.log and
+linux-clone-files-release-build.log.
+
+This is serialized cooperative resource sharing, not concurrent Linux threads.
+CLONE_VM/FS/SIGHAND/THREAD, alternate thread stacks, general futexes and vfork
+remain unsupported. In-flight rebinding of synthetic host console/device
+transports and multi-FD poll close/reuse semantics are not fully modeled by the
+real-FD pin mechanism. Cyclic UNIX rights collection, the full original desktop
+and physical Xbox validation also remain unfinished. All tests used scripts on
+the PC AppContainer.
+
+CLONE_FS directory and umask contexts (2026-11-27)
+------------------------------------------------
+Native clone/clone3 now accept CLONE_FS (0x200), independently or together with
+CLONE_FILES. KernelSyscalls retains cwd in a reference-counted FsContext with an
+owned O_PATH directory reference and a creation mask. Ordinary fork copies the
+directory reference and mask; CLONE_FS shares the context itself. chdir/fchdir
+replace the shared reference only after acquiring and validating the new one.
+Last-owner destruction closes it. Rename therefore follows the directory inode,
+and closing a child's backend cannot invalidate the surviving parent's context.
+
+The x64 umask syscall (95) now forwards to real Linux umask (asm-generic 166),
+returns the previous mask and retains only permission bits 0777. Root frontend
+contexts start with 022. Before each backend service, the selected native
+process's cwd and mask are restored to the LKL host-task FS context. This extends
+the existing cwd activation model and prevents a private child's umask from
+affecting the parent's subsequent file creation. Linux VFS applies the mask to
+real Minix inode permissions; this is not only cached frontend metadata.
+
+Exec preserves CLONE_FS sharing while the existing CLONE_FILES exec path still
+separates its file table. The pinned kernel's exec path retains fs_struct, unlike
+its file-table unshare. No frontend FS copy is introduced during exec commit.
+Failed directory changes preserve both the reference and sharing relationship.
+
+Test-LinuxCloneFs.ps1 passed in CLI and PC UWP. Its musl ELF verifies legacy
+clone directory/mask sharing, parent fchdir observed by the child, failed chdir,
+renaming the active directory, survival after child exit, private fork cwd/mask,
+combined CLONE_FS|CLONE_FILES via clone3, failed exec followed by a shared change,
+and continued shared changes after real native exec. stat checks actual modes
+0640 and 0600 for newly created files and 0750 for a directory. It also checks
+umask return values and stripping higher bits. Reports show exit=0, exec=2,
+no CPU fault and clean sync/unmount/flush. Filesystem checks required no repair
+or byte changes. Evidence: validation/linux-clone-fs-cli.log,
+linux-clone-fs-appcontainer.log and linux-clone-fs-suite.log.
+
+Resource-cloning, CLONE_FILES/blocked-I/O races, metadata/directory-FD/link tests,
+BusyBox pipelines/substitution and three terminal/GUI persistence boots passed.
+Debug and Release x64 builds completed with zero warnings/errors. Logs:
+validation/linux-clone-fs-fork-state.log, linux-clone-fs-files.log,
+linux-clone-fs-filesystem.log, linux-clone-fs-shell.log,
+linux-clone-fs-persistence.log, linux-clone-fs-debug-build.log and
+linux-clone-fs-release-build.log.
+
+This FS context implements cwd and umask. All current frontend processes still
+use the existing kernel mount root; chroot/root switching and namespace creation
+are not implemented. CLONE_VM/SIGHAND/THREAD, general native threads/futexes,
+cyclic UNIX rights collection, the original full desktop and physical Xbox
+validation remain unfinished. All tests used scripts on the PC AppContainer.
+
+Cross-process signals and fatal blocked-I/O cancellation (2026-11-28)
+--------------------------------------------------------------------
+The native scheduler now routes positive session PIDs through kill, tkill and
+tgkill instead of rejecting every non-self target. Existing self-signal calls
+retain their direct path. Each current native process has one thread/PID, so
+tgkill requires matching target TGID/TID. These are frontend session identities,
+not Windows PIDs or LKL host-task IDs. Signal 0 probes live and zombie tasks;
+after wait reaps a task, probes return ESRCH. Standard pending bits retain mask,
+ignore and coalescing behavior. Unsupported realtime/stop-family signals remain
+explicitly rejected; process groups and full job control are not implemented.
+
+A pending unmasked signal with a fatal default disposition now bypasses a task's
+I/O readiness or child-wait block. The scheduler loads that task's bank, cancels
+its backend wait and invokes default signal termination without retrying the
+original syscall. KernelSyscalls::CancelIo resets poll/timer retry state and
+releases retained descriptor/epoll pins. Child wait status reports the signal;
+terminating the session root follows the existing session teardown and kernel
+sync/unmount/flush path. Masked signals and caught handlers retain the existing
+deferred-delivery policy while I/O or wait is blocked. Full EINTR/SA_RESTART
+interruption and remainder-time translation are still pending.
+
+CLONE_SIGHAND remains rejected because it requires CLONE_VM, which has not been
+implemented. No invalid private-memory SIGHAND combination is enabled by this
+signal routing increment; action tables are still process-private.
+
+Test-LinuxCrossSignals.ps1 passed CLI and PC UWP with a native musl ELF. It checks
+child-to-parent kill/tkill/tgkill handler delivery; invalid TGID/TID and signal
+inputs; unknown PID and zombie/reaped probes; masked pending/unmask delivery;
+SIGTERM of a child blocked on an empty pipe; and SIGKILL of a child sleeping for
+10 seconds, requiring completion within 2 seconds. A second mode has a child
+send SIGTERM to the blocked session root. Both CLI and UWP report root exit=143,
+signal=15, no CPU fault and clean filesystem/kernel shutdown. Normal mode reports
+exit=0. Filesystem consistency checks required no repair or byte changes.
+Evidence: validation/linux-cross-signals-cli.log,
+linux-cross-signals-appcontainer.log, linux-cross-signals-root-cli.log,
+linux-cross-signals-root-appcontainer.log and linux-cross-signals-suite.log.
+
+The Debug development package was absent in the current Windows account when
+validation resumed. Registering the loose build with Add-AppxPackage -Register
+<Debug-layout>/AppxManifest.xml restored script activation; registration details
+are recorded in validation/linux-cross-signals-registration.json. The dedicated
+validation disk was seeded only if absent. Existing normal disk data was not
+replaced. This is PC AppContainer evidence, not physical Xbox validation.
+
+Nested/self-signal, protection-fault repair and exec-state regressions passed,
+as did blocking/vector I/O, BusyBox pipelines/substitution and three separate
+terminal/GUI persistence boots with GPU pixel readback. Debug/Release x64 builds
+completed with zero warnings/errors. Logs:
+validation/linux-cross-signals-self-regression.log,
+linux-cross-signals-io-regression.log, linux-cross-signals-shell.log,
+linux-cross-signals-persistence.log, linux-cross-signals-debug-build.log and
+linux-cross-signals-release-build.log. Shared-memory Linux threads, complete
+signal/job-control semantics, cyclic UNIX-rights collection, dynamic desktop
+compatibility and physical Xbox execution remain unfinished. All validation used
+scripts; no computer-use automation was used.
+
+Caught-signal EINTR and SA_RESTART (2026-11-28)
+----------------------------------------------
+Pending caught signals can now interrupt cooperative I/O and wait4. Selection
+uses the next deliverable nonignored signal, with SIGKILL priority, so the action
+used for restart decisions matches the action delivered. If I/O is already ready,
+the original retained description is retried first and its completed result is
+preserved before running the handler. This avoids discarding available data or
+switching to a reused FD number merely because a signal is also pending.
+
+For an interrupted blocking read/write/vector/socket operation, the backend
+reports whether it can restart. SA_RESTART saves a context that reexecutes the
+original syscall after sigreturn; without it, the saved context returns EINTR.
+No positive partial result is replayed. wait4 similarly restarts its original
+gate or returns EINTR, but an available child status is returned before the
+handler. Interrupted backend readiness/timer state and private FD/epoll pins
+are canceled before a handler may issue nested syscalls.
+
+nanosleep, clock_nanosleep, poll/ppoll and epoll waits are not automatically
+restarted by SA_RESTART. Relative sleeps write their remaining time; absolute
+clock_nanosleep leaves rem unchanged. Raw ppoll updates its remaining timeout.
+An invalid remaining-time output produces EFAULT while still delivering the
+handler. A SuspendedMemory view writes live stack outputs into the saved task
+stack instead of Windows scheduler frames; active image/mapping outputs retain
+the existing validated memory path. The modified stack is reinstated on resume.
+
+Test-LinuxSignalInterrupt.ps1 passed CLI and PC UWP with a musl ELF. It checks
+read and waitpid with/without SA_RESTART, relative nanosleep remainder, absolute
+clock_nanosleep's unchanged rem, poll and epoll interruption, raw ppoll remainder,
+invalid nanosleep rem, and data readiness concurrent with a caught signal. Eleven
+handlers execute, all helper children exit/reap correctly, and reports show
+exit=0, exec=1 with clean kernel sync/unmount/flush. Evidence:
+validation/linux-eintr-cli.log, linux-eintr-appcontainer.log and
+linux-eintr-suite.log. An initial app activation attempt overlapped the Debug
+rebuild; validation was repeated after the build and development registration
+refresh. A report-file replacement race in the test reader was also corrected:
+missing Get-Item/Get-Content snapshots are retried while the app publishes its
+asynchronous report. The prior completed report and retry are recorded in
+linux-eintr-cross-report-race.log and linux-eintr-cross-regression.log.
+
+Self/nested handlers, protection-fault repair, exec signal state, cross-process
+delivery and fatal blocked-I/O/root termination passed regression. Blocking and
+vector I/O, BusyBox pipelines/substitution and three terminal/GUI persistence
+boots also passed. Debug/Release x64 builds completed with zero warnings/errors.
+Logs: validation/linux-eintr-self-regression.log,
+linux-eintr-cross-regression.log, linux-eintr-io-regression.log,
+linux-eintr-shell.log, linux-eintr-persistence.log,
+linux-eintr-debug-build.log and linux-eintr-release-build.log.
+
+Restart support remains limited to currently implemented cooperative syscalls.
+Atomic signal-mask swaps for ppoll/epoll_pwait, sigsuspend, realtime queues,
+alternate signal stacks, stop/continue and process groups remain unfinished.
+Shared-memory Linux threads, dynamic/full original desktop compatibility and
+physical Xbox execution are also still unverified or unfinished. Tests used
+scripts on the PC AppContainer, without computer-use automation.
+
+Epoll regression, BusyBox pipelines/substitution/redirection and three separate
+terminal/GUI persistence boots passed on build #9. The persistence tests also
+checked GPU framebuffer pixels and clean disk shutdown. Debug and Release x64
+builds completed with zero warnings/errors. Missing-only extraction was rerun
+against the upgraded cache: zero files were overwritten and the native frame-walk
+patch hash was preserved. Evidence: validation/linux-unix-epoll.log,
+linux-unix-shell.log, linux-unix-persistence.log, linux-unix-debug-build.log,
+linux-unix-release-build.log and linux-unix-cache-upgrade.log.
+
+Atomic signal suspension (2026-11-28)
+------------------------------------
+The native scheduler now implements x86-64 rt_sigsuspend (130) and pause (34).
+rt_sigsuspend validates the eight-byte kernel mask and its pointer before
+replacing the process mask. The saved task remains suspended until a caught or
+fatal deliverable signal exists; ignored signals and blocked pending signals do
+not complete the wait. SIGKILL/SIGSTOP bits are stripped from the temporary mask.
+The caught handler uses that temporary mask plus the action mask, while its
+saved signal frame restores the original pre-suspend mask on rt_sigreturn.
+The syscall returns EINTR after the handler even when SA_RESTART is set.
+This follows the saved-mask/restore-mask behavior in pinned kernel/signal.c.
+
+Test-LinuxSignalSuspend.ps1 passed CLI and PC UWP: twenty already-pending
+signals, handler mask inspection, original mask restoration on every iteration,
+EINVAL/EFAULT without mask mutation, a child sending an ignored signal followed
+by a caught signal, and a separate child waking pause. The musl static ELF exits
+zero, with clean sync/unmount/flush and filesystem consistency without repair.
+Logs: validation/linux-suspend-cli.log, linux-suspend-appcontainer.log and
+linux-suspend-suite.log. The existing EINTR/SA_RESTART suite also passed in CLI
+and UWP (linux-suspend-eintr-regression.log).
+
+Atomic mask arguments to ppoll/epoll_pwait remain unsupported; this increment
+covers suspension only. Shared-memory Linux threads, dynamic/full original
+desktop compatibility and physical Xbox verification are still incomplete.
+All validation used scripts, without computer-use automation.
+
+The self/nested handler, protection-fault/exec and cross-process signal suites
+also passed in CLI and UWP after this change, including masked delivery, zombie
+probes and fatal blocked-I/O cancellation. Evidence:
+validation/linux-suspend-self-regression.log and
+linux-suspend-cross-regression.log. Debug and Release builds completed; logs:
+linux-suspend-debug-build.log and linux-suspend-release-build.log.
+
+Atomic poll signal masks (2026-11-28)
+------------------------------------
+Native x86-64 ppoll (271), epoll_pwait (281) and epoll_pwait2 (441) now accept
+non-null eight-byte signal masks. The native entry path validates and installs
+the blockable mask before the first readiness probe, retaining it across
+cooperative suspension/retries without rereading guest memory. Per-task state
+preserves the original mask and is cleared before a handler can issue another
+syscall. The backend receives a null mask because its LKL host task is not the
+native guest process. Direct non-native backend callers still cannot install
+native signal masks through this path.
+
+On interruption, the caught handler runs under the temporary mask and its saved
+frame restores the preceding mask on sigreturn. On ordinary readiness, timeout
+or argument error, that mask is restored before pending-signal selection. In
+particular, ready data takes precedence and a signal blocked by the original
+mask stays pending. This distinction follows restore_saved_sigmask_unless in
+the pinned fs/select.c and fs/eventpoll.c implementations. The existing ppoll
+remaining-time and retained epoll descriptor paths are preserved.
+
+Test-LinuxSignalPollMask.ps1 uses a real musl ELF and dedicated disk images.
+Coverage includes all three calls, pending and child-delivered signals,
+SA_RESTART still producing EINTR, handler/original mask inspection, timeouts,
+eventfd readiness and epoll event data, ready-data versus pending-signal
+precedence, zero timeouts, invalid sizes/pointers/backend arguments and null
+masks with an ignored size. A test-only variadic syscall argument-width bug was
+identified in generated assembly (32-bit store for the sixth size_t argument),
+then fixed with unsigned long casts. The initial UWP failure report is preserved
+as validation/linux-maskwait-size-abi-failure.log.
+
+Evidence: validation/linux-maskwait-cli.log, linux-maskwait-appcontainer.log,
+linux-maskwait-suite.log, linux-maskwait-debug-build.log and
+linux-maskwait-release-build.log. The broader native Linux thread, full original
+desktop/dynamic ELF and physical Xbox requirements remain unfinished. This work
+uses scripts only, without computer-use automation.
+
+Atomic poll signal masks (2026-11-28)
+------------------------------------
+The native x86-64 execution bridge now handles non-null eight-byte masks for
+ppoll (271), epoll_pwait (281) and epoll_pwait2 (441). It validates/copies the mask
+once before the initial operation, preserves that mask and its predecessor in
+per-task scheduler state across cooperative retries, and removes the pointer
+before calling the LKL descriptor backend. The host LKL task never receives a
+guest signal-mask pointer. Null masks retain the existing behavior and ignore
+the size argument; malformed sizes/pointers return EINVAL/EFAULT.
+
+When a caught signal interrupts a blocked wait, the handler runs with the
+wait's temporary mask and sigreturn restores the preceding mask. SA_RESTART
+does not restart these waits. For ordinary completion, timeout or argument
+error, the preceding mask is restored before signal delivery. This matches
+restore_saved_sigmask_unless in pinned fs/select.c and fs/eventpoll.c: if data
+is already ready, a signal blocked by the original mask remains pending.
+Raw ppoll retains its existing remaining-time output on interruption.
+
+Test-LinuxSignalPollMask.ps1 passed CLI and PC UWP with all three syscalls,
+nine caught handlers, already-pending and child-delivered signals, actual
+eventfd/epoll readiness, finite/zero timeouts, EINVAL/EFAULT/EBADF, null masks,
+and ready-data/blocked-pending-signal precedence. Both kernel shutdown and
+filesystem consistency/no repair checks passed. Evidence:
+validation/linux-maskwait-cli.log, linux-maskwait-appcontainer.log and
+linux-maskwait-suite.log. The original fixture passed a 32-bit variadic
+size_t stack argument to syscall(), exposing garbage high bits and intermittent
+EINVAL; disassembly confirmed the DWORD store. It now explicitly passes an
+unsigned long. The failed UWP report is preserved in
+linux-maskwait-size-abi-failure.log. No ABI validation was weakened.
+
+sigsuspend/pause and EINTR/SA_RESTART regression suites passed CLI and UWP on
+the final native code (linux-maskwait-suspend-regression.log and
+linux-maskwait-eintr-regression.log). Cross-process signal regression passed
+before the final restoration-order fix; that fix only changes active masked
+waits. Debug/Release build evidence is in linux-maskwait-debug-build.log and
+linux-maskwait-release-build.log. Linux thread sharing, dynamic/full original
+desktop compatibility, realtime signals/altstack/job control and physical Xbox
+execution remain incomplete. Validation used scripts only.
+
+Real Linux pseudoterminals (2026-11-28)
+-------------------------------------
+Kernel #10 already includes TTY and UNIX98_PTYS. Session boot now mounts a
+private devpts instance at /dev/pts and links /dev/ptmx to pts/ptmx. Shutdown
+returns to / and unmounts devpts after native descriptors are released, including
+sessions without a disk. Mount/unmount failures participate in the existing
+session status. No replacement kernel image or PTY emulation was required.
+
+The descriptor backend translates bounded pointer/scalar ioctls for TCGETS /
+TCSETS (36-byte kernel termios), TCGETS2 / TCSETS2 (44 bytes), window size,
+PTY number/lock state, packet mode/state, exclusivity and queue lengths. TCFLSH
+uses its scalar integer argument. Output pointers are validated before kernel
+side effects. TIOCGPTPEER translates the returned kernel FD into the native
+64-slot table with a new open-description identity, O_NONBLOCK and per-FD
+CLOEXEC, with capacity/allocation checks before acquiring the descriptor.
+
+Test-LinuxPty.ps1 exercises real master/slave pairs: posix_openpt/grantpt/
+unlockpt/ptsname_r, locked-peer rejection, named and race-free peer opens,
+termios, canonical line buffering, CRLF output processing, raw binary bytes,
+packet-mode headers, window size sharing, EFAULT, poll/epoll readiness and EIO
+on slave hangup. A forked child dup2s the slave onto stdin/stdout/stderr and
+executes BusyBox sh; the parent exchanges a line and verifies shell output,
+exit/reap, exec=2 and clean filesystem shutdown. CLI installs a private BusyBox
+copy into its disposable image because the CLI does not bundle /bin/busybox;
+UWP uses its bundled executable. Evidence: validation/linux-pty-cli.log,
+linux-pty-appcontainer.log and linux-pty-suite.log.
+
+This is PTY transport, not completed interactive job control. TIOCSCTTY,
+foreground process groups, terminal-generated native signals and session IDs
+still need native process/session integration. Draining termios setters,
+noncanonical VTIME timers and VMIN>1 cooperative thresholds are unfinished;
+unsupported noncanonical settings return EOPNOTSUPP before changing termios.
+Their rejection and preservation of previous settings are covered by the test.
+The existing host console remains separate from the PTY path; a full graphical
+terminal and original desktop remain unfinished. Physical Xbox is unverified.
+All work and validation used scripts, without computer-use automation.
+
+The final PTY build passed CLI and PC UWP with exec=2, no native fault, and
+mount/unmount/sync/flush/halt zero. BusyBox pipelines, substitution, redirection
+and external status passed (linux-pty-shell-regression.log). Three separate UWP
+terminal/GUI persistence boots passed GPU framebuffer readback and filesystem
+checks (linux-pty-persistence.log). Debug and Release builds passed; logs are
+linux-pty-debug-build.log and linux-pty-release-build.log.
+
+Native process groups and sessions (2026-11-28)
+---------------------------------------------
+The native scheduler now implements setpgid/getpgid/getpgrp/setsid/getsid using
+frontend PIDs rather than Windows or LKL host-task IDs. fork/clone inherit group
+and session IDs, clear session-leader/fork-no-exec state appropriately, and exec
+preserves group/session membership while setting the executed-child marker.
+setsid rejects session leaders or existing process groups with the caller PID;
+setpgid enforces self/direct-child scope, same-session membership, leader rules,
+existing destination groups, and EACCES for a child that already executed.
+Zombie identity is retained until reaping so queries/group existence continue
+to refer to the frontend process after its kernel FD backend has been released.
+
+Native kill now targets a group for PID zero/negative PGID, or broadcasts to
+other frontend processes for PID -1. Signal-zero existence probes include
+zombies; actual delivery excludes zombies. Existing supported-signal limits
+remain. waitpid zero selects the caller's group and negative PGIDs select that
+group, with ECHILD when no matching children exist. INT_MIN is handled without
+signed negation overflow. This is single-thread process identity, not Linux
+thread-group or credential/namespace isolation.
+
+Test-LinuxProcessGroups.ps1 passed CLI and PC UWP with a static musl ELF: child
+group creation/join, inherited and new sessions, leader denial, invalid/missing
+IDs, ancestor restrictions, negative-PGID delivery to two children, PID-zero
+self/group delivery, group wait/reap and disappearance, and post-exec inheritance
+plus parent setpgid EACCES. The test accepts either child reaping order and
+checks both statuses. Reports show exec=2, exit=0 and clean disk shutdown; fsck
+passed with unchanged bytes. Logs: validation/linux-groups-cli.log,
+linux-groups-appcontainer.log and linux-groups-suite.log.
+
+Current goal scope was explicitly updated by the user: kernel execution,
+terminal and graphical environment, scripts only; a complete desktop will NOT
+be implemented. Earlier historical notes listing the original full desktop as
+unfinished do not define the current goal. Physical Xbox execution still needs
+device validation. Native controlling-terminal/foreground-group ioctls,
+terminal-generated signals and stop/continue state transitions are not yet
+integrated by this increment.
+
+Cross-process signal and real PTY regressions passed CLI and PC UWP after this
+change (linux-groups-cross-regression.log, linux-groups-pty-regression.log).
+Debug/Release builds completed without warnings/errors; logs:
+linux-groups-debug-build.log and linux-groups-release-build.log.
+
+Built-in terminal PTY shell (2026-11-28)
+--------------------------------------
+The built-in Linux terminal now exposes `shell [BusyBox-path]`, defaulting to
+/bin/busybox. It opens a real devpts master, unlocks and opens its slave, sets
+an initial 80x24 window, forks, dup2s the slave onto the child's standard FDs and
+executes BusyBox ash interactively. The parent relays the existing UWP console
+transport to/from the master using real Linux poll/read/write, forwards host
+EOF as canonical EOT, drains slave output/hangup, closes its master and reaps
+the child. Errors terminate/reap the owned child; completed sessions report the
+exit code or termination signal in the user-facing terminal. Shell output is
+not generated by a Windows shell or a CPU emulator.
+
+Typing `exit` returns to the built-in terminal; `graphics` still renders the
+Linux-generated framebuffer. Help and the BusyBox startup hint expose shell.
+Prequeued CLI script input belongs to the PTY while it runs, so scripted CLI
+commands stop at shell exit/EOF; a separate boot verifies persistent output and
+graphics. The existing UWP script driver feeds lines over time and verifies
+return to the outer terminal, opening a second shell, and graphics in the same
+process. This relay does not add VT escape parsing, foreground-terminal signal
+routing, raw keyboard transport or complete terminal job control.
+
+Test-LinuxPtyShell.ps1 passed CLI and PC UWP: shell printf, external uname,
+external wc pipeline with exact six-byte output and status zero, redirection to
+/home/pty-relay.txt, explicit exit code 7, clean EOF exit code zero, second-shell
+execution and outer-terminal return, then graphics. The UWP report shows exec=4,
+exit=0, no native fault and clean mount/unmount/sync/flush/halt. A subsequent UWP
+boot reads the shell-created file. Linux filesystem consistency checks passed
+without repair and with unchanged bytes. Logs:
+validation/linux-pty-shell-cli.log, linux-pty-shell-eof-cli.log,
+linux-pty-shell-return-cli.log, linux-pty-shell-appcontainer.log,
+linux-pty-shell-return-appcontainer.log and linux-pty-shell-suite.log.
+
+Native process-group regression passed CLI/UWP, and three separate UWP boots
+passed terminal/GUI persistence plus GPU framebuffer readback after this change.
+Evidence: linux-pty-shell-groups-regression.log and
+linux-pty-shell-persistence.log. The terminal ELF, host, Debug and Release builds
+passed; build logs: linux-pty-shell-terminal-build.log,
+linux-pty-shell-host-build.log, linux-pty-shell-debug-build.log and
+linux-pty-shell-release-build.log. All actions used scripts. Full desktop remains
+explicitly out of scope; execution on physical Xbox hardware is not yet verified.
+
+Scripted physical-Xbox validation path (2026-11-28)
+--------------------------------------------------
+Linux-Xbox/tools/Test-XboxLinux.ps1 now drives the official Device Portal REST
+APIs without computer use. It requires PowerShell 7, the installed current x64
+package and an explicitly supplied PortalUri. Credentials are optional
+PSCredential input and remain in memory; TLS verification is enabled unless
+-SkipCertificateCheck is explicitly selected for the development certificate.
+The client carries the Portal CSRF cookie into the X-CSRF-Token header.
+
+The client verifies Windows.Xbox, resolves the exact package, rejects an already
+running package or pre-existing request, uploads only linux-portal-test.txt,
+then launches the app using Base64 UTF-8 AUMID/PackageFullName. Because the
+Microsoft taskmanager launch wrapper has no activation-arguments parameter,
+argument-free app startup now consumes that bounded one-shot LocalState request
+and uses the existing ASCII script validator and validation-only disk image.
+Explicit activation arguments retain their existing behavior. Requests are
+removed before execution to prevent replay; absent/invalid requests do not boot
+the kernel. No disk image is uploaded or replaced by the remote client.
+
+Each run uses a unique nonce at the beginning and end of the Linux script. A
+completed report must match it and prove kernel/terminal exit zero, native shell
+exec, framebuffer checks, clean kernel halt and disk shutdown. The client saves
+package/device metadata, the report, kernel log and GPU BMP, validates 16:9 and
+Linux window-header pixel colors, then stops only the original package/PID
+following the proven clean halt. A timeout, stale report or changed PID does not
+terminate the application. The script does not install/uninstall packages.
+
+Example from Linux-Xbox in PowerShell 7, after installing the current package:
+  .\tools\Test-XboxLinux.ps1 -PortalUri https://192.168.1.20:11443/ -Credential (Get-Credential) -SkipCertificateCheck
+Replace the sample address with the console's Device Portal origin. Do not put
+passwords into command text or chat. Evidence defaults to validation/xbox-linux/
+under a unique run directory. The console endpoint was requested; none has been
+provided yet, so NO physical Xbox execution is established by this increment.
+
+Test-QueuedLinuxPortal.ps1 passed against the real registered PC UWP app:
+one-shot request consumption, real kernel, native PTY shell, graphical file
+creation, clean disk shutdown, GPU readback colors and 16:9. Evidence:
+validation/linux-portal-queued.log, linux-portal-queued-suite.log and
+linux-portal-queued.png. Test-XboxLinuxTransport.ps1 passed against a loopback
+HTTP protocol fixture: success, stale report, already-running app, wrong device
+family, existing request and PID ownership change, including CSRF handling and
+no termination for rejected/stale/changed-owner cases. The mocked server and
+its synthetic BMP are transport tests ONLY, not console evidence. Logs:
+linux-portal-transport-suite.log and validation/portal-transport-*/.
+Debug/Release builds completed; linux-portal-debug-build.log and
+linux-portal-release-build.log. Full desktop stays out of scope.
+
+Primary API references used for this client:
+https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/device-portal-api-core
+https://learn.microsoft.com/en-us/windows/uwp/debug-test-perf/device-portal
+https://github.com/microsoft/WindowsDevicePortalWrapper/blob/main/WindowsDevicePortalWrapper/WindowsDevicePortalWrapper.Shared/Core/TaskManager.cs
+https://github.com/microsoft/WindowsDevicePortalWrapper/blob/main/WindowsDevicePortalWrapper/WindowsDevicePortalWrapper.Shared/Utilities.cs
+
+Explicit activation-argument regression also passed on PC UWP after the queued
+startup hook (linux-portal-explicit-regression.log / linux-portal-explicit-suite.log).
+No changes to package identity, certificate, normal disk image or full desktop
+scope were needed for this validation path.
+
+Pre-kernel Xbox diagnostics (2026-11-28)
+--------------------------------------
+Queued Portal requests now extract a bounded alphanumeric request ID from their
+initial echo <ID>-begin command. The UWP host records PORTAL REQUEST <ID> before
+entering Linux in linux-portal-live.log, with the Windows process ID, advertised
+FSGSBASE availability and before-kernel stage, flushed before the kernel starts.
+The same request ID is appended independently to the completed session report,
+so early kernel/native-ELF failures can be associated with this attempt even
+when none of the scripted echo commands executed. The feature flag is host
+capability metadata, not proof that TLS execution worked on a console.
+
+Test-XboxLinux.ps1 accepts a completed request-correlated report even when the
+script did not reach its final marker, then requires the same success/clean-halt
+conditions as before. Failed completed reports, timeouts and a missing launched
+PID collect available live/session/kernel logs plus a process snapshot into a
+diagnostics subdirectory. A manifest labels each downloaded log as independently
+request-correlated or freshness-unverified; an uncorrelated kernel/session
+snapshot can be stale and never creates a successful result. Failures and lost
+ownership still do not terminate the application.
+
+The protocol fixture now covers early completed failure without echo markers,
+no final report and an app that disappeared before PID acquisition, in addition
+to the previous success/stale/running/wrong-device/pending/ownership cases.
+All nine mocked cases passed, with correlated pre-kernel diagnostics retained,
+no success artifact on failure, no stale snapshot promoted to fresh evidence,
+and no app termination for these failure paths. Evidence:
+validation/linux-portal-diagnostic-transport.log and its portal-transport-* tree.
+These HTTP fixtures and synthetic images are not physical console evidence.
+
+Test-QueuedLinuxPortal.ps1 passed in the real PC UWP app with the new independent
+report ID and fresh pre-kernel record, real kernel/PTY shell, graphical file
+creation, 16:9 GPU readback and clean halt. Evidence:
+linux-portal-queued.log, linux-portal-queued-suite.log,
+linux-portal-live-pc.log and linux-portal-queued.png. The ordinary explicit-
+argument activation path also passed (linux-portal-diagnostic-explicit.log and
+linux-portal-diagnostic-explicit-suite.log). Build logs:
+linux-portal-diagnostic-debug-build.log and linux-portal-diagnostic-release-build.log.
+Console endpoint information is still unavailable. Full desktop remains outside
+the user's current goal; all implementation and validation used scripts.
+
+The final PC queued test was repeated after making the validated-ASCII request
+ID narrowing explicit; its pre-kernel ID and completed report matched and the
+GPU check passed again. Project debugger configuration and Xbox endpoint
+environment names were checked: no configured console endpoint was found.
+The unresolved device-address dependency has persisted across the session/group,
+PTY shell, Portal runner and diagnostic increments. No physical-console claim
+can be made without contacting the target; additional unrelated compatibility
+features do not replace that required validation.
+
+Final Debug and Release builds completed after the ASCII conversion fix, with
+no warnings/errors in linux-portal-diagnostic-*-build.log. The remaining goal
+validation is blocked on the physical Xbox Device Portal endpoint; PC UWP and
+mock protocol results must not be substituted for that console evidence.
+
+New active scope and anonymous shared mappings (2026-11-28)
+---------------------------------------------------------
+The user's new goal covers all six incomplete areas: threads/futexes; shared VM,
+file mappings and stack protection; advanced signals; full terminal control;
+external IPv4/IPv6 host networking; and advanced IPC. Implement and validate on
+PC first. Xbox tests are exclusively the user's responsibility after the PC
+work is complete; obtaining a console endpoint is not a dependency of this new
+goal. Earlier blocked-console notes refer to the previous goal. Full desktop
+remains out of scope. This increment completes only the anonymous shared-mapping
+foundation, not CLONE_VM, pthreads or all six areas.
+
+x86-64 mmap now accepts MAP_SHARED|MAP_ANONYMOUS, including the existing bounded
+MAP_FIXED_NOREPLACE path. NativeMappings retains a shared backing identity in
+frozen process mapping banks. Capture publishes the currently executing native
+CPU's present pages to that backing; activation resolves inherited shared pages
+from the newest backing, while page presence and protection remain per process.
+MAP_PRIVATE continues to use its independent frozen bytes. Sharing is scoped to
+inherited mappings in one cooperative native session; it is not SMP or Windows
+process-wide shared memory, and anonymous executable pages remain unsupported.
+
+munmap publishes modified shared pages before dropping local presence bits.
+Remapping the same retained address allocates a different backing object, so a
+child's inherited old mapping does not alias the parent's new mapping. Shared
+objects survive until the last frozen mapping reference is gone. Process exit
+publishes shared stores before releasing its mapping bank, including clear-TID
+stores; exec publishes before replacing its mappings. Fork-time TID stores into
+shared mapped pages update both backing and active parent memory before capture
+can overwrite them. Futex wake-on-clear-TID remains unfinished.
+
+Test-LinuxSharedAnonymous.ps1 passed CLI and PC UWP with a static musl ELF:
+two-way fork visibility, private-map isolation, read-only child pages, local
+munmap holes, parent address reuse with a new object, exit publication, exec
+mapping removal with surviving parent state, shared CHILD_SETTID/CLEARTID, and
+independent new shared mappings. Reports show exec=2, exit=0, no native fault and
+clean kernel/disk shutdown. The host suite also passed CPU page protection,
+per-process holes, private banks and shared remap identity. Existing host tests
+for collisions, rollback, native ELF entry, MMU and GPU readback passed.
+Evidence: validation/linux-shared-anon-cli.log,
+linux-shared-anon-appcontainer.log, linux-shared-anon-suite.log and
+linux-shared-anon-host.log. All actions used scripts on the PC; no Xbox tests
+were run or scheduled by the agent.
+
+Final regression results for this increment: clone/clone3 private processes,
+shared TID stores, TLS and wait passed (linux-shared-anon-clone-regression.log);
+child exec, parent continuation, overlapping images and failed replacement
+rollback passed (linux-shared-anon-exec-regression.log); PTY shell, pipelines,
+exit status, EOF, second shell, persistent file and graphics passed
+(linux-shared-anon-shell-regression.log). All suites passed CLI and PC UWP.
+Debug/Release builds completed with no warnings/errors; logs:
+linux-shared-anon-debug-build.log and linux-shared-anon-release-build.log.
+Next required architectural work remains CLONE_VM/shared executable banks and
+thread stacks, futex queues and thread identity; shared file mappings, advanced
+signals, terminal control, external network and IPC remain part of the active
+goal. Passing these anonymous-map tests does not establish those requirements.
