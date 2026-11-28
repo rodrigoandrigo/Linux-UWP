@@ -1,0 +1,10 @@
+<Solution>
+  <Configurations>
+    <Platform Name="ARM64" />
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="Linux-Xbox.vcxproj" Id="3c9cb107-01b4-483e-b854-941ed39ed5ca">
+    <Deploy />
+  </Project>
+</Solution>

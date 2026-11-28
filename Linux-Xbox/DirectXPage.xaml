@@ -1,0 +1,35 @@
+<Page
+    x:Class="Linux_Xbox.DirectXPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="Black">
+    <Grid SizeChanged="OnDisplayHostSizeChanged">
+        <SwapChainPanel x:Name="swapChainPanel"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center" />
+        <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24" MaxWidth="800">
+            <StackPanel Orientation="Horizontal">
+                <Button x:Name="sessionButton" Content="Iniciar Linux" Click="OnSessionClick" />
+                <Button Content="Mostrar/ocultar terminal" Click="OnToggleTerminal" Margin="12,0,0,0" />
+            </StackPanel>
+            <StackPanel x:Name="terminalPanel" Width="560" HorizontalAlignment="Left" Background="#DD080C14" Padding="12" Margin="0,12,0,0">
+                <ScrollViewer x:Name="terminalScroll" MaxHeight="350" VerticalScrollBarVisibility="Auto">
+                    <TextBlock x:Name="terminalOutput" Text="Inicie o Linux para abrir o terminal. Use graphics para gerar uma imagem pelo programa Linux."
+                               FontFamily="Consolas" FontSize="16" Foreground="#FFB8F5CE" TextWrapping="Wrap" />
+                </ScrollViewer>
+                <TextBox x:Name="terminalCommand" PlaceholderText="Comando Linux (help para listar)" IsEnabled="False" KeyDown="OnTerminalKeyDown" Margin="0,10,0,0" MaxLength="254" />
+                <Button x:Name="terminalSend" Content="Executar" Click="OnTerminalSend" IsEnabled="False" Margin="0,8,0,0" />
+            </StackPanel>
+            <StackPanel x:Name="diagnosticPanel">
+            <Button x:Name="nativeSmokeButton" Content="Testar ELF Linux" Click="OnNativeSmokeClick" />
+            <TextBlock x:Name="nativeSmokeStatus" Text="Teste do executor de programas Linux."
+                       Foreground="White" FontSize="18" TextWrapping="Wrap" Margin="0,12,0,0" />
+            <Button x:Name="kernelBootButton" Content="Iniciar kernel Linux (teste)" Click="OnKernelBootClick" Margin="0,20,0,0" />
+            <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                <TextBlock x:Name="kernelBootStatus" Text="Kernel Linux 6.12 em modo usuário. O teste inicia, verifica o VFS e encerra o kernel."
+                           Foreground="White" FontSize="16" TextWrapping="Wrap" Margin="0,12,0,0" />
+            </ScrollViewer>
+            </StackPanel>
+        </StackPanel>
+    </Grid>
+</Page>
