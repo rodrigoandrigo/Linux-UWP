@@ -1,10 +1,12 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][string]$PackagePath,[Parameter(Mandatory)][string]$CertificatePath,[string]$OutputDirectory)
+param([Parameter(Mandatory)][string]$PackagePath,[Parameter(Mandatory)][string]$CertificatePath,[string]$OutputDirectory,[switch]$RequireM7,[switch]$RequireM8)
 $ErrorActionPreference='Stop'
 $PackagePath=[IO.Path]::GetFullPath($PackagePath)
 if(!$OutputDirectory){$OutputDirectory=Split-Path $PackagePath -Parent}
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
-& C:\msys64\ucrt64\bin\python.exe (Join-Path $PSScriptRoot 'm6_package_audit.py') $PackagePath --output (Join-Path $OutputDirectory 'package-audit.json') | Out-Host
+$auditOptions=@();if($RequireM7) {$auditOptions+='--require-m7'}
+if($RequireM8) {$auditOptions+='--require-m8'}
+& C:\msys64\ucrt64\bin\python.exe (Join-Path $PSScriptRoot 'm6_package_audit.py') $PackagePath @auditOptions --output (Join-Path $OutputDirectory 'package-audit.json') | Out-Host
 if($LASTEXITCODE){throw 'Package payload/blockmap validation failed'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.Security.Cryptography.Pkcs

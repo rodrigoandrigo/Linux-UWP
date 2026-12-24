@@ -9,3 +9,12 @@ for($i=0;$i -lt $cases.Count;++$i) {
  if($accepted -ne ($i -eq 0)){throw "Unexpected acceptance report result: case $i"}
 }
 Write-Output "PASS: $($cases.Count) acceptance report cases; stale/non-Xbox/failure/lifecycle/budget rejection; manual gates retained."
+$software=$valid.Clone();$software.runtimeVersion='M8';$software.tlsBackend='software';$software.fsgsbase=$false;$software.softwareTlsInstructions=123
+$null=Assert-XboxAcceptanceReport ([pscustomobject]$software) 'm6-test' 'initial'
+$software.softwareTlsInstructions=0;$rejected=$false
+try {$null=Assert-XboxAcceptanceReport ([pscustomobject]$software) 'm6-test' 'initial'} catch {$rejected=$true}
+if(!$rejected) {throw 'Software backend accepted without execution evidence'}
+$software.tlsBackend='native';$software.softwareTlsInstructions=123;$rejected=$false
+try {$null=Assert-XboxAcceptanceReport ([pscustomobject]$software) 'm6-test' 'initial'} catch {$rejected=$true}
+if(!$rejected) {throw 'Native backend accepted without FS capability'}
+Write-Output 'PASS: M8 software fallback without FSGSBASE, missing-counter rejection and native-capability rejection.'

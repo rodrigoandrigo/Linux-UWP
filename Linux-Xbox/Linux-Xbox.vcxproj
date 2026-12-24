@@ -204,6 +204,7 @@
     <Image Include="Assets\Square44x44Logo.targetsize-24_altform-unplated.png" />
     <Image Include="Assets\StoreLogo.png" />
     <None Include="Assets\LinuxHomeSeed.img"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="Assets\LinuxM7\*.elf;Assets\LinuxM7\*.so;Assets\LinuxM7\*.moco;Assets\LinuxM7\MUSL-COPYRIGHT"><DeploymentContent>true</DeploymentContent></None>
     <None Include="Assets\LinuxUserspace\busybox.*;Assets\LinuxUserspace\BUSYBOX-LICENSE;Assets\LinuxUserspace\MUSL-COPYRIGHT;Assets\LinuxUserspace\build.json"><DeploymentContent>true</DeploymentContent></None>
     <None Include="Assets\LinuxGraphics\**\*"><DeploymentContent>true</DeploymentContent></None>
     <None Include="..\MoCoLinux\.native-kernel\musl-shared\lib\libc.so"><Link>Assets\LinuxUserspace\ld-musl-x86_64.so.1</Link><DeploymentContent>true</DeploymentContent></None>
@@ -340,6 +341,10 @@
     <ItemGroup><LinuxGraphicsCopy Include="$(ProjectDir)Assets\LinuxGraphics\**\*" /></ItemGroup>
     <Copy SourceFiles="@(LinuxGraphicsCopy)" DestinationFiles="@(LinuxGraphicsCopy->'$(OutDir)Assets\LinuxGraphics\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(ProjectDir)Assets\LinuxHomeSeed.img" DestinationFolder="$(OutDir)Assets" SkipUnchangedFiles="true" />
+    <Error Condition="!Exists('$(ProjectDir)Assets\LinuxM7\m7-static.elf') Or !Exists('$(ProjectDir)Assets\LinuxM7\program.elf')" Text="Build M7 fixtures with tools/Build-M7Assets.ps1 before packaging." />
+    <MakeDir Directories="$(OutDir)Assets\LinuxM7" />
+    <ItemGroup><M7AssetCopy Include="$(ProjectDir)Assets\LinuxM7\*" /></ItemGroup>
+    <Copy SourceFiles="@(M7AssetCopy)" DestinationFolder="$(OutDir)Assets\LinuxM7" SkipUnchangedFiles="true" />
     <MakeDir Directories="$(OutDir)Assets\LinuxUserspace" />
     <ItemGroup><LinuxUserspaceCopy Include="$(ProjectDir)Assets\LinuxUserspace\busybox.*;$(ProjectDir)Assets\LinuxUserspace\BUSYBOX-LICENSE;$(ProjectDir)Assets\LinuxUserspace\MUSL-COPYRIGHT;$(ProjectDir)Assets\LinuxUserspace\build.json" /></ItemGroup>
     <Copy SourceFiles="@(LinuxUserspaceCopy)" DestinationFolder="$(OutDir)Assets\LinuxUserspace" SkipUnchangedFiles="true" />

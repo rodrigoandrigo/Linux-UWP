@@ -1,4 +1,4 @@
-param([switch]$NoBuildLibc)
+param([switch]$NoBuildLibc,[switch]$M7)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
@@ -7,9 +7,11 @@ $prefix=Join-Path $moco '.native-kernel\musl-shared'
 $headers=Join-Path $moco '.native-kernel\musl-native\include'
 $programs=Join-Path $moco 'src\colinux\os\uwp\user\programs'
 $output=Join-Path $project 'x64\UserPrograms\musl-loader'
+if($M7) { $output=Join-Path $project 'x64\UserPrograms\m7-dynamic' }
 New-Item -ItemType Directory -Force $output | Out-Null
 $compiler='C:\Program Files\LLVM\bin\clang.exe'
 $common=@('--target=x86_64-linux-gnu','-nostdlib','-fuse-ld=lld','-O2','-fPIC','-mno-red-zone','-fstack-protector-strong','-isystem',$headers,'-Wall','-Wextra','-Werror','-Wl,--hash-style=both','-Wl,-z,max-page-size=4096','-Wl,-z,now','-Wl,--build-id=none')
+if($M7) { $common+='-DM7_PROBE' }
 $source=Join-Path $programs 'musl_loader_test.c'
 $needed=Join-Path $output 'libneeded.so'; $plugin=Join-Path $output 'liblate.so'; $broken=Join-Path $output 'libbroken.so'; $elf=Join-Path $output 'program.elf'
 foreach($target in @(@{Path=$needed;Define='NEEDED';Soname='libneeded.so'},@{Path=$plugin;Define='PLUGIN';Soname='liblate.so'},@{Path=$broken;Define='BROKEN';Soname='libbroken.so'})) {

@@ -63,7 +63,7 @@ def elf_needed(data):
     for va,size,off in loads:
         if va<=tags[5]<va+size:return [cstr(data,off+tags[5]-va+n) for n in needed]
     raise ValueError('Missing ELF string table')
-def audit(files):
+def audit(files,require_m7=False,require_m8=False):
     assert not any(k.lower().endswith(('.pfx','.p12','.key')) for k in files),'Private signing material in payload'
     lower={k.lower():k for k in files};assert len(lower)==len(files),'Case-colliding paths'
     manifest=ET.fromstring(files['AppxManifest.xml']);ns={'p':'http://schemas.microsoft.com/appx/manifest/foundation/windows10'}
@@ -72,6 +72,8 @@ def audit(files):
     required=['Linux-Xbox.exe','resources.pri','Linux_Xbox.winmd','Assets/LinuxHomeSeed.img']
     required+=['Assets/LinuxGraphics/'+n for n in ['moco-wayland','moco-wayland-client','moco-desktop-app','moco-sessiond','headless-backend.so','libweston-10.so.0','libweston-desktop-10.so.0','libwayland-client.so.0','libwayland-server.so.0','libpixman-1.so.0','libxkbcommon.so.0','libdrm.so.2','libffi.so.8']]
     required+=['Assets/LinuxUserspace/'+n for n in ['busybox.elf','ld-musl-x86_64.so.1']]
+    if require_m7:
+        required+=['Assets/LinuxM7/'+n for n in ['m7-static.elf','program.elf','libneeded.so','liblate.so','libbroken.so','MUSL-COPYRIGHT']]
     for path in required:assert path in files,'Missing '+path
     parsed={k.lower():pe(v) for k,v in files.items() if v[:2]==b'MZ' and k.lower().endswith(('.exe','.dll'))};system=set();local=set()
     for name,(imports,_,forward) in parsed.items():
@@ -80,15 +82,21 @@ def audit(files):
             assert dep in parsed,'Missing PE dependency '+dep+' from '+name
             local.add(dep)
             for symbol in imports.get(dep,[]):assert symbol in parsed[dep][1],f'Missing export {dep}!{symbol} used by {name}'
-    elf={Path(k).name:k for k,v in files.items() if v[:4]==b'\x7fELF'};profiles=0
+    elf={Path(k).name:k for k,v in files.items() if v[:4]==b'\x7fELF'};profiles=0;fs_sites=0
     for name,path in elf.items():
         data=files[path];profile=files.get(path+'.moco',b'');assert len(profile)>=64 and profile[:8]==b'MOCOELF1','Missing profile '+path
         size,count=struct.unpack_from('<QQ',profile,8)
         assert size==len(data) and len(profile)==64+count*8 and profile[24:56]==hashlib.sha256(data).digest(),'Mismatched profile '+path
+        version=struct.unpack_from('<Q',profile,56)[0]
+        assert version in (0,1),'Unsupported instruction profile version '+path
+        if require_m8:assert version==1,'M8 requires an FS instruction profile '+path
+        entries=struct.unpack_from('<'+'Q'*count,profile,64)
+        assert len(set(entries))==len(entries),'Duplicate instruction sites '+path
+        fs_sites+=sum(bool(site>>63) for site in entries)
         for dep in elf_needed(data):assert dep in elf or dep=='libc.so','Missing ELF dependency '+dep
         profiles+=1
     assert len([k for k in files if '/licenses/' in k])>=7,'Missing licenses'
-    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'Files':len(files)}
+    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'SoftwareFsSites':fs_sites,'M8ProfilesRequired':require_m8,'Files':len(files)}
 def blockmap(files):
     root=ET.fromstring(files['AppxBlockMap.xml']);ns={'b':'http://schemas.microsoft.com/appx/2010/blockmap'};count=0;covered=set()
     for node in root.findall('b:File',ns):
@@ -99,7 +107,7 @@ def blockmap(files):
     assert set(files)-covered<=set(['AppxBlockMap.xml','AppxSignature.p7x','[Content_Types].xml','AppxMetadata/CodeIntegrity.cat']),'Uncovered payload files'
     return count
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('payload');p.add_argument('--output',required=True);p.add_argument('--trim-runtime',action='store_true');a=p.parse_args();path=Path(a.payload)
+    p=argparse.ArgumentParser();p.add_argument('payload');p.add_argument('--output',required=True);p.add_argument('--trim-runtime',action='store_true');p.add_argument('--require-m7',action='store_true');p.add_argument('--require-m8',action='store_true');a=p.parse_args();path=Path(a.payload)
     if path.is_dir():files={str(f.relative_to(path)).replace('\\','/'):f.read_bytes() for f in path.rglob('*') if f.is_file()}
     else:
         with zipfile.ZipFile(path) as z:
@@ -115,6 +123,7 @@ if __name__=='__main__':
         for name in list(files):
             if '/' not in name and name.lower().endswith('.dll') and name.lower() not in live:
                 target=(path/name).resolve();assert target.parent==path.resolve();target.unlink();del files[name]
-    result=audit(files)
+    result=audit(files,a.require_m7,a.require_m8)
+    result['M7AssetsRequired']=a.require_m7
     if 'AppxBlockMap.xml' in files:result['VerifiedBlockmapFiles']=blockmap(files)
     Path(a.output).write_text(json.dumps(result,indent=2),encoding='utf-8');print(json.dumps(result))

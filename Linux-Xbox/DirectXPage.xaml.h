@@ -23,6 +23,7 @@ namespace Linux_Xbox
 		void RequestNativeSmoke();
 		void RequestKernelBoot();
         void RequestXboxAcceptance(Platform::String^ nonce,bool persistence);
+        void RequestM7Probe();
         void RequestLinuxSession(bool validation);
         void RequestLinuxPersistenceCheck();
         void RequestLinuxProgramTest(Platform::String^ name, bool preserveFiles);
@@ -30,13 +31,18 @@ namespace Linux_Xbox
         void RequestQueuedLinuxTest();
 		virtual ~DirectXPage();
 
-		void SaveInternalState(Windows::Foundation::Collections::IPropertySet^ state);
+		unsigned long long SaveInternalState(Windows::Foundation::Collections::IPropertySet^ state);
+        void CompleteSuspend(unsigned long long generation,unsigned timeoutMs);
+        void CancelSuspend(unsigned long long generation);
 		void LoadInternalState(Windows::Foundation::Collections::IPropertySet^ state);
 
 	private:
         void OnAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnAcceptancePersistenceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnM7Click(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         bool TryQueuedXboxAcceptance();
         bool m_acceptanceActive=false;
+        bool m_lifecycleSuspended=false;
         void OnSessionClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnWaylandClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnPointerWheel(Platform::Object^, Windows::UI::Core::PointerEventArgs^);

@@ -13,6 +13,7 @@
 #include <ppltasks.h>
 #include <fileapifromapp.h>
 #include "AcceptanceDiagnostics.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/display_viewport.h"
 
 using namespace Linux_Xbox;
 
@@ -180,6 +181,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
 {
     if (!sessionButton->IsEnabled || !m_main) return;
     sessionButton->IsEnabled = false;
+    acceptancePersistenceButton->IsEnabled = false;
     nativeSmokeButton->IsEnabled = false;
     kernelBootButton->IsEnabled = false;
     diagnosticPanel->Visibility = Windows::UI::Xaml::Visibility::Collapsed;
@@ -288,6 +290,7 @@ void DirectXPage::OnKernelBootClick(Object^ sender, RoutedEventArgs^ e)
 {
     if (!kernelBootButton->IsEnabled) return;
     sessionButton->IsEnabled = false;
+    acceptancePersistenceButton->IsEnabled = false;
     kernelBootButton->IsEnabled = false;
     kernelBootStatus->Text = "Iniciando kernel Linux...";
     auto weak = Platform::WeakReference(this);
@@ -459,25 +462,43 @@ DirectXPage::~DirectXPage()
 }
 
 // Salva o estado atual do aplicativo para eventos de suspensão e de encerramento.
-void DirectXPage::SaveInternalState(IPropertySet^ state)
+unsigned long long DirectXPage::SaveInternalState(IPropertySet^ state)
 {
-	if (!m_main) return;
-	critical_section::scoped_lock lock(m_main->GetCriticalSection());
-	m_deviceResources->Trim();
-
-	// Interrompa a renderização quando o aplicativo for suspenso.
-	m_main->StopRenderLoop();
-
-	// Coloque aqui o código para salvar o estado do aplicativo.
+    if(!m_main) return 0;
+    m_lifecycleSuspended=true;
+    const auto generation=m_main->GetGuestDevices().SuspendSession();
+    try {
+    m_main->StopRenderLoop();
+    {critical_section::scoped_lock lock(m_main->GetCriticalSection());m_deviceResources->Trim();}
+    state->Insert("M9Pending",Windows::Foundation::PropertyValue::CreateBoolean(true));
+    moco::uwp::diagnostics::Emit("lifecycle","M9 suspend requested generation="+std::to_string(generation));
+    return generation;
+    } catch(...) {CancelSuspend(generation);throw;}
 }
-
-// Carrega o estado atual do aplicativo para eventos de retomada.
+void DirectXPage::CancelSuspend(unsigned long long generation)
+{
+    if(m_main && generation) m_main->GetGuestDevices().lifecycle.Resume(generation);
+}
+void DirectXPage::CompleteSuspend(unsigned long long generation,unsigned timeoutMs)
+{
+    if(!m_main) return;
+    auto& lifecycle=m_main->GetGuestDevices().lifecycle;
+    const bool complete=lifecycle.Wait(generation,timeoutMs);const auto state=lifecycle.State();
+    const bool paused=complete && state.active && state.phase==moco::uwp::SessionLifecycle::Phase::Paused;
+    moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint generation="+std::to_string(generation)+"; active="+std::to_string(state.active)+
+        "; paused="+std::to_string(paused)+"; required="+std::to_string(state.required)+"; acknowledged="+std::to_string(state.acknowledged)+"; error="+std::to_string(state.error));
+    if(!complete && generation) {lifecycle.Resume(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint FAILED or cancelled; no pause approval");}
+    moco::uwp::diagnostics::Flush();
+}
 void DirectXPage::LoadInternalState(IPropertySet^ state)
 {
-	// Coloque aqui o código para carregar o estado do aplicativo.
-
-	// Inicie a renderização quando o aplicativo for retomado.
-	m_main->StartRenderLoop();
+    if(!m_main) return;
+    m_main->GetGuestDevices().ResumeSession();m_lifecycleSuspended=false;
+    const auto status=m_main->GetGuestDevices().lifecycle.State();
+    moco::uwp::diagnostics::Emit("lifecycle","M9 resumed generation="+std::to_string(status.resumed)+"; active="+std::to_string(status.active)+"; pauses="+std::to_string(status.pauses)+"; resumes="+std::to_string(status.resumes));
+    if(state->HasKey("M9Pending")) state->Remove("M9Pending");
+    {critical_section::scoped_lock lock(m_main->GetCriticalSection());m_deviceResources->ValidateDevice();}
+    if(m_windowVisible) m_main->StartRenderLoop();
 }
 
 // Manipuladores de eventos da janela.
@@ -485,7 +506,7 @@ void DirectXPage::LoadInternalState(IPropertySet^ state)
 void DirectXPage::OnVisibilityChanged(CoreWindow^ sender, VisibilityChangedEventArgs^ args)
 {
 	m_windowVisible = args->Visible;
-	if (m_windowVisible)
+	if (m_windowVisible && !m_lifecycleSuspended)
 	{
 		m_main->StartRenderLoop();
 	}
@@ -571,11 +592,8 @@ void DirectXPage::OnSwapChainPanelSizeChanged(Object^ sender, SizeChangedEventAr
 
 void DirectXPage::OnDisplayHostSizeChanged(Object^ sender, SizeChangedEventArgs^ e)
 {
-    const double aspect = 16.0 / 9.0;
-    if (e->NewSize.Width <= 0.0 || e->NewSize.Height <= 0.0)
-        return;
-    swapChainPanel->Width = min(e->NewSize.Width, e->NewSize.Height * aspect);
-    swapChainPanel->Height = swapChainPanel->Width / aspect;
+    // Panel layout is controlled by XAML; framebuffer fitting is shared with input.
+    (void)sender;(void)e;
 }
 
 void DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool pressed)
@@ -586,16 +604,16 @@ void DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool press
     const auto size = m_deviceResources->GetLogicalSize();
     if (size.Width <= 0 || size.Height <= 0) return;
     const auto point = e->CurrentPoint;
-    const float px = max(0.0f, min(1.0f, point->Position.X / size.Width));
-    const float py = max(0.0f, min(1.0f, point->Position.Y / size.Height));
+    int x=0,y=0;
+    if(!moco::uwp::DesktopPointer(size.Width,size.Height,point->Position.X,point->Position.Y,x,y,button && !pressed)) return;
     m_main->GetGuestDevices().PushInput({
         button ? moco::uwp::HostInput::Kind::PointerButton : moco::uwp::HostInput::Kind::PointerMove,
         static_cast<std::uint32_t>(point->Properties->PointerUpdateKind),
-        static_cast<std::int32_t>(px * (moco::uwp::UserDevices::Width - 1)),
-        static_cast<std::int32_t>(py * (moco::uwp::UserDevices::Height - 1)), pressed });
+        x,y,pressed });
 }
 void DirectXPage::OnGuestKeyDown(CoreWindow^ sender, KeyEventArgs^ e)
 {
+    if(e->VirtualKey==Windows::System::VirtualKey::GamepadB || e->VirtualKey==Windows::System::VirtualKey::GoBack) {e->Handled=true;return;}
     if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;
     if(e->KeyStatus.WasKeyDown) return;
     if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
@@ -621,6 +639,7 @@ void DirectXPage::OnWaylandClick(Object^, Windows::UI::Xaml::RoutedEventArgs^)
 }
 void DirectXPage::OnGuestKeyUp(CoreWindow^ sender, KeyEventArgs^ e)
 {
+    if(e->VirtualKey==Windows::System::VirtualKey::GamepadB || e->VirtualKey==Windows::System::VirtualKey::GoBack) {e->Handled=true;return;}
     if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
         static_cast<std::uint32_t>(e->VirtualKey), 0, 0, false});
     if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;

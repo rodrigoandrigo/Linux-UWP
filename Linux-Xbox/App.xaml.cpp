@@ -6,6 +6,7 @@
 #include "pch.h"
 #include "DirectXPage.xaml.h"
 #include "AcceptanceDiagnostics.h"
+#include <algorithm>
 
 using namespace Linux_Xbox;
 
@@ -29,7 +30,9 @@ using namespace Windows::UI::Xaml::Navigation;
 /// </summary>
 App::App()
 {
+    const bool unscaled=Windows::UI::ViewManagement::ApplicationViewScaling::TrySetDisableLayoutScaling(true);
 	InitializeDiagnosticLog(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data());
+    moco::uwp::diagnostics::Emit("display",unscaled?"layout scaling disabled":"layout scaling request not applied");
     UnhandledException+=ref new Windows::UI::Xaml::UnhandledExceptionEventHandler([](Platform::Object^,Windows::UI::Xaml::UnhandledExceptionEventArgs^ args) {
         moco::uwp::diagnostics::Emit("exception","unhandled HRESULT="+std::to_string(args->Exception.Value));moco::uwp::diagnostics::Flush();
     });
@@ -39,7 +42,6 @@ App::App()
     Windows::System::MemoryManager::AppMemoryUsageLimitChanging+=ref new Windows::Foundation::EventHandler<Windows::System::AppMemoryUsageLimitChangingEventArgs^>([](Platform::Object^,Windows::System::AppMemoryUsageLimitChangingEventArgs^ args) {
         moco::uwp::diagnostics::Emit("resources","memory limit changing; old="+std::to_string(args->OldLimit)+"; new="+std::to_string(args->NewLimit));moco::uwp::diagnostics::Flush();
     });
-	Windows::UI::ViewManagement::ApplicationViewScaling::TrySetDisableLayoutScaling(true);
 	InitializeComponent();
 	Suspending += ref new SuspendingEventHandler(this, &App::OnSuspending);
 	Resuming += ref new EventHandler<Object^>(this, &App::OnResuming);
@@ -53,6 +55,7 @@ App::App()
 /// <param name="e">Detalhes sobre a solicitação e o processo de inicialização.</param>
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^ e)
 {
+    Windows::UI::ViewManagement::ApplicationView::GetForCurrentView()->SetDesiredBoundsMode(Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow);
 #if _DEBUG
 	if (IsDebuggerPresent())
 	{
@@ -66,6 +69,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 	// apenas verifique se a janela está ativa
 	if (rootFrame == nullptr)
 	{
+        Windows::UI::Core::SystemNavigationManager::GetForCurrentView()->BackRequested+=
+            ref new Windows::Foundation::EventHandler<Windows::UI::Core::BackRequestedEventArgs^>([](Platform::Object^,Windows::UI::Core::BackRequestedEventArgs^ args) {args->Handled=true;});
 		// Criar um Quadro para agir como o contexto de navegação e associá-lo a
 		// uma chave SuspensionManager
 		rootFrame = ref new Frame();
@@ -99,6 +104,7 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 	if (e->Arguments == "native-smoke") m_directXPage->RequestNativeSmoke();
 	if (e->Arguments == "kernel-boot") m_directXPage->RequestKernelBoot();
     if(e->Arguments=="xbox-acceptance") m_directXPage->RequestXboxAcceptance(nullptr,false);
+    if(e->Arguments=="xbox-m7") m_directXPage->RequestM7Probe();
     if(e->Arguments=="xbox-acceptance-persistence") m_directXPage->RequestXboxAcceptance(nullptr,true);
     if (e->Arguments == "linux-session") m_directXPage->RequestLinuxSession(false);
     if (e->Arguments == "linux-session-test") m_directXPage->RequestLinuxSession(true);
@@ -124,11 +130,23 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 {
     ++DiagnosticUi().lifecycle;
-    moco::uwp::diagnostics::Emit("lifecycle","suspending");moco::uwp::diagnostics::Flush();
-	(void) sender;	// Parâmetro não usado
-	(void) e;	// Parâmetro não usado
-
-	m_directXPage->SaveInternalState(ApplicationData::Current->LocalSettings->Values);
+    moco::uwp::diagnostics::Emit("lifecycle","suspending");
+    (void)sender;
+    auto deferral=e->SuspendingOperation->GetDeferral();auto page=m_directXPage;
+    if(!page) {moco::uwp::diagnostics::Flush();deferral->Complete();return;}
+    const auto deadline=e->SuspendingOperation->Deadline.UniversalTime;
+    unsigned long long generation=0;
+    try {
+        generation=page->SaveInternalState(ApplicationData::Current->LocalSettings->Values);
+        Windows::System::Threading::ThreadPool::RunAsync(ref new Windows::System::Threading::WorkItemHandler([page,deferral,generation,deadline](Windows::Foundation::IAsyncAction^) {
+            FILETIME now{};GetSystemTimeAsFileTime(&now);ULARGE_INTEGER ticks{};ticks.LowPart=now.dwLowDateTime;ticks.HighPart=now.dwHighDateTime;
+            const auto remaining=(deadline-static_cast<long long>(ticks.QuadPart))/10000-150;
+            const unsigned timeout=remaining<=0?0:static_cast<unsigned>((std::min)(remaining,3000LL));
+            try {page->CompleteSuspend(generation,timeout);}
+            catch(...) {page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint worker exception");moco::uwp::diagnostics::Flush();}
+            deferral->Complete();
+        }));
+    } catch(...) {page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 suspend setup failed");moco::uwp::diagnostics::Flush();deferral->Complete();}
 }
 
 /// <summary>
@@ -143,7 +161,7 @@ void App::OnResuming(Object ^sender, Object ^args)
 	(void) sender; // Parâmetro não usado
 	(void) args; // Parâmetro não usado
 
-	m_directXPage->LoadInternalState(ApplicationData::Current->LocalSettings->Values);
+	if(m_directXPage) m_directXPage->LoadInternalState(ApplicationData::Current->LocalSettings->Values);
 }
 
 /// <summary>

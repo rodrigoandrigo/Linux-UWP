@@ -11,17 +11,27 @@ if(!$NoBuild) {
  if($LASTEXITCODE) { throw 'Desktop host build failed' }
 }
 $image=Join-Path $moco ('.native-kernel/desktop-'+[guid]::NewGuid().ToString('N')+'.img')
-Copy-Item (Join-Path $project 'Assets/LinuxHomeSeed.img') $image
+$seed=Join-Path $project 'Assets/LinuxHomeSeed.img'
 $capture=Join-Path $evidence 'm5-scene.bgra'; $checks=[Collections.Generic.List[string]]::new()
 $libc=Join-Path $moco '.native-kernel/musl-shared/lib/libc.so'
+$diagnosticLog=$env:MOCO_DIAGNOSTIC_LOG;$phaseLogs=[Collections.Generic.List[string]]::new();$gpuChecks=0
 foreach($mode in @('desktop','desktop-verify')) {
+ $phaseCapture=Join-Path $evidence ("m6-$mode.bgra")
  $out=Join-Path $evidence $(if($mode -eq 'desktop'){'m5-runtime.log'}else{'m5-persistence.log'})
- $arguments=@($mode,$image,$libc,($libc+'.moco'),(Join-Path $project 'Assets/LinuxGraphics'),$capture,(Join-Path $project 'Assets/LinuxUserspace/busybox.elf')) | ForEach-Object { '"'+$_+'"' }
- $process=Start-Process (Join-Path $moco '.native-kernel/host/kernel_boot_probe.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError ($out+'.stderr')
- try {if(!$process.WaitForExit(70000)) {$process.Kill($true);$process.WaitForExit();throw "Desktop timeout: $mode"};$status=$process.ExitCode}finally{$process.Dispose()}
+ $arguments=@($mode,$image,$libc,($libc+'.moco'),(Join-Path $project 'Assets/LinuxGraphics'),$phaseCapture,(Join-Path $project 'Assets/LinuxUserspace/busybox.elf'),$seed) | ForEach-Object { '"'+$_+'"' }
+ $process=$null
+ try {
+  if($diagnosticLog) {
+   $phaseLog=Join-Path (Split-Path $diagnosticLog) ([IO.Path]::GetFileNameWithoutExtension($diagnosticLog)+"-$mode.jsonl")
+   $env:MOCO_DIAGNOSTIC_LOG=$phaseLog;$phaseLogs.Add($phaseLog)
+  }
+  $process=Start-Process (Join-Path $moco '.native-kernel/host/kernel_boot_probe.exe') -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $out -RedirectStandardError ($out+'.stderr')
+  if(!$process.WaitForExit(70000)) {$process.Kill($true);$process.WaitForExit();throw "Desktop timeout: $mode"};$status=$process.ExitCode
+ } finally {if($process) {$process.Dispose()};$env:MOCO_DIAGNOSTIC_LOG=$diagnosticLog}
  $report=Get-Content $out -Raw
- $markers=@('client-files: frame callback OK','client-editor: frame callback OK','client-terminal: frame callback OK',
-  'terminal: BusyBox PTY started','session: logout requested','session: all applications and services reaped','sessiond: clean shutdown',
+ $diskMarker=if($mode -eq 'desktop') {'ACCEPTANCE_DISK phase=initial; prepared=1; preserved=0'} else {'ACCEPTANCE_DISK phase=persistence; prepared=1; preserved=1'}
+ $markers=@($diskMarker,'client-files: frame callback OK','client-editor: frame callback OK','client-terminal: frame callback OK',
+  'terminal: BusyBox PTY started','busybox-cat-ok','session: logout requested','session: all applications and services reaped','sessiond: clean shutdown',
   'files: clean exit','editor: clean exit','terminal: shell reaped','terminal: clean exit','wayland: status=0',
   'DESKTOP status=0; exit=0; stage=10; capture=1;','mount=0; unmount=0; sync=0; flush=0',
   "linux`$ cat /home/Documents/note.txt`ndesktop persist ok", "linux`$ cat /home/Documents/terminal.txt`nterminal-ok", 'unsaved draft')
@@ -31,8 +41,18 @@ foreach($mode in @('desktop','desktop-verify')) {
   if(([regex]::Matches($report,'session: launched editor pid=')).Count -ne 2) {throw 'Editor relaunch/slot reuse not exercised'}
  } else { $markers+=@('sessiond: ready theme=light','editor: opened /home/Documents/note.txt bytes=19') }
  $normalized=$report.Replace("`r`n","`n")
+ if($normalized.Contains('cat: not found')) {throw 'BusyBox ash applet lookup failed'}
  foreach($marker in $markers) {if($status -or !$normalized.Contains($marker)) {$report | Out-Host;throw "Desktop $mode failed ($status): $marker"};$checks.Add($mode+': '+$marker)}
+ if($diagnosticLog) {
+  $records=@(Get-Content -LiteralPath $phaseLog | ForEach-Object {$_ | ConvertFrom-Json})
+  if(@($records | Where-Object {$_.channel -eq 'presentation' -and $_.message.StartsWith('WARP shared GPU readback PASS; BMP=1200x900;')}).Count -ne 1) {throw "Missing actual M6 GPU readback: $mode"}
+  if(@($records | Where-Object channel -eq 'cpuid').Count -ne 1) {throw "Missing M7.1 CPUID evidence: $mode"}
+  if(@($records | Where-Object request -ne 'host-component-validation').Count) {throw "Invalid M6 log correlation: $mode"}
+  ++$gpuChecks
+ }
 }
+if($diagnosticLog) {Get-Content -LiteralPath $phaseLogs.ToArray() | Set-Content -LiteralPath $diagnosticLog -Encoding utf8}
+Copy-Item -LiteralPath $phaseCapture -Destination $capture -Force
 $bytes=[IO.File]::ReadAllBytes($capture);if($bytes.Length -ne 1280*720*4) {throw 'Invalid desktop frame size'}
 $bmp=Join-Path $evidence 'm5-scene.bmp';$writer=[IO.BinaryWriter]::new([IO.File]::Create($bmp))
 try {
@@ -49,5 +69,5 @@ if(!$NoPresenter) {
  }finally{$env:MOCO_COMPOSITOR_FRAME=$previous}
 }
 & (Join-Path $PSScriptRoot 'Test-LinuxHomeImage.ps1') -ImagePath $image | Out-Host
-[pscustomobject]@{Milestone='M5';Checks=$checks;Image=$image;Frame=$bmp;FrameSha256=(Get-FileHash $capture -Algorithm SHA256).Hash;PresenterChecked=(!$NoPresenter);PackageInstalled=$false} | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $evidence 'm5-summary.json')
+[pscustomobject]@{Milestone='M5/M6';Checks=$checks;Image=$image;Frame=$bmp;FrameSha256=(Get-FileHash $capture -Algorithm SHA256).Hash;PresenterChecked=(!$NoPresenter);AcceptanceGpuReadbackChecks=$gpuChecks;PhaseDiagnosticLogs=$phaseLogs.ToArray();PackageInstalled=$false} | ConvertTo-Json -Depth 3 | Set-Content (Join-Path $evidence 'm5-summary.json')
 Write-Output 'PASS: desktop applications, BusyBox PTY, session services/restart, preferences, document persistence and clean logout; no package installation.'
