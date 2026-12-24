@@ -12,6 +12,7 @@ param(
     [switch]$SkipCertificateCheck,
     [ValidateRange(5,600)][int]$TimeoutSeconds=120,
     [string]$OutputDirectory
+    ,[ValidateSet('Legacy','M6')][string]$Scenario='Legacy'
 )
 $ErrorActionPreference='Stop'
 if($PortalUri.Scheme -notin @('https','http') -or $PortalUri.UserInfo -or $PortalUri.Query -or $PortalUri.Fragment -or $PortalUri.AbsolutePath -ne '/') { throw 'Use a Device Portal origin, e.g. https://192.168.1.20:11443/.' }
@@ -74,6 +75,7 @@ $nonce='portal-'+[guid]::NewGuid().ToString('N')
 if(!$OutputDirectory) { $OutputDirectory=Join-Path $PSScriptRoot ('..\validation\xbox-linux\'+$nonce) }
 $OutputDirectory=[IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+if($Scenario -eq 'M6') { . (Join-Path $PSScriptRoot 'XboxAcceptancePortal.ps1');Invoke-XboxAcceptancePortal;exit 0 }
 $commands=@("echo $nonce-begin",'uname','shell',"echo $nonce-shell",'exit','graphics','desktop','cat /home/desktop-note.txt',"echo $nonce-end",'exit')
 $request=Join-Path $OutputDirectory 'linux-portal-test.txt'
 [IO.File]::WriteAllText($request,"MOCO_LINUX_TEST_V1`n"+($commands -join "`n"),[Text.UTF8Encoding]::new($false))

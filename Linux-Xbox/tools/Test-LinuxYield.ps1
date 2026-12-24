@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
 $artifact = & (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source (Join-Path $moco 'src\colinux\os\uwp\user\programs\yield_test.c') -Name yield-test -Libc

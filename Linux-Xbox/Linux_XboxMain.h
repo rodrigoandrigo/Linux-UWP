@@ -2,9 +2,9 @@
 
 #include "Common\StepTimer.h"
 #include "Common\DeviceResources.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/user/user_devices.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/user/user_syscalls.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/user/framebuffer_presenter.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/user_devices.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/user_syscalls.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/framebuffer_presenter.h"
 
 // Renderiza conteúdo Direct2D e 3D na tela.
 namespace Linux_Xbox

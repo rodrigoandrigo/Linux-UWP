@@ -1,0 +1,37 @@
+[
+  {
+    "Url": "https://deb.debian.org/debian/pool/main/w/weston/weston_10.0.1.orig.tar.gz",
+    "Name": "weston-10.0.1",
+    "Sha256": "B1957A11A40CEEE33C79F9A6F575283953C4D9D746D1C5E7A0AD2DE8CD3415C8"
+  },
+  {
+    "Url": "https://codeload.github.com/wayland-mirror/wayland/tar.gz/refs/tags/1.22.0",
+    "Name": "wayland-1.22.0",
+    "Sha256": "BBCA9C906A8FB8992409EBF51812F19E2A784B2C169D4B784CDD753B4BB448EF"
+  },
+  {
+    "Url": "https://codeload.github.com/wayland-mirror/wayland-protocols/tar.gz/refs/tags/1.31",
+    "Name": "wayland-protocols-1.31",
+    "Sha256": "04D3F66ECA99D638EC8DBFDFDF79334290E22028F7D0B04C7034D9EF18A3248A"
+  },
+  {
+    "Url": "https://cairographics.org/releases/pixman-0.42.2.tar.gz",
+    "Name": "pixman-0.42.2",
+    "Sha256": "EA1480EFADA2FD948BC75366F7C349E1C96D3297D09A3FE62626E38E234A625E"
+  },
+  {
+    "Url": "https://xkbcommon.org/download/libxkbcommon-1.5.0.tar.xz",
+    "Name": "libxkbcommon-1.5.0",
+    "Sha256": "560F11C4BBBCA10F495F3EF7D3A6AA4CA62B4F8FB0B52E7D459D18A26E46E017"
+  },
+  {
+    "Url": "https://github.com/libffi/libffi/releases/download/v3.4.6/libffi-3.4.6.tar.gz",
+    "Name": "libffi-3.4.6",
+    "Sha256": "B0DEA9DF23C863A7A50E825440F3EBFFABD65DF1497108E5D437747843895A4E"
+  },
+  {
+    "Sha256": "3049CF843A47D12E5EEEFBC3BE3496D782FA09F42346BF0B7DEFE3D1E598D026",
+    "Url": "https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm_2.4.114.orig.tar.xz",
+    "Name": "libdrm-2.4.114"
+  }
+]

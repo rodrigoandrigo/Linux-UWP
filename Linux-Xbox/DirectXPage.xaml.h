@@ -22,6 +22,7 @@ namespace Linux_Xbox
 		DirectXPage();
 		void RequestNativeSmoke();
 		void RequestKernelBoot();
+        void RequestXboxAcceptance(Platform::String^ nonce,bool persistence);
         void RequestLinuxSession(bool validation);
         void RequestLinuxPersistenceCheck();
         void RequestLinuxProgramTest(Platform::String^ name, bool preserveFiles);
@@ -33,7 +34,13 @@ namespace Linux_Xbox
 		void LoadInternalState(Windows::Foundation::Collections::IPropertySet^ state);
 
 	private:
+        void OnAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        bool TryQueuedXboxAcceptance();
+        bool m_acceptanceActive=false;
         void OnSessionClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
+        void OnWaylandClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
+        void OnPointerWheel(Platform::Object^, Windows::UI::Core::PointerEventArgs^);
+        void OnGuestActivated(Windows::UI::Core::CoreWindow^, Windows::UI::Core::WindowActivatedEventArgs^);
         void OnToggleTerminal(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnTerminalSend(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnTerminalKeyDown(Platform::Object^, Windows::UI::Xaml::Input::KeyRoutedEventArgs^);

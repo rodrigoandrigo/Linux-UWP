@@ -1,7 +1,7 @@
 param([switch]$CliOnly)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco=[IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel build failed.' }
 $programs=Join-Path $moco 'src\colinux\os\uwp\user\programs'

@@ -4,7 +4,7 @@ if (-not $package) { throw 'Register Linux-Xbox before this test.' }
 $executable = Join-Path $package.InstallLocation 'Linux-Xbox.exe'
 if (Get-Process Linux-Xbox -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $executable }) { throw 'Close Linux-Xbox before this test.' }
 $name = 'script-argv-' + [Guid]::NewGuid().ToString('N').Substring(0,8)
-$source = Join-Path $PSScriptRoot '..\..\..\MoCoLinux\src\colinux\os\uwp\user\programs\argv_test.c'
+$source = Join-Path $PSScriptRoot '..\..\MoCoLinux\src\colinux\os\uwp\user\programs\argv_test.c'
 $artifact = & (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source $source -Name $name -Define 'MOCO_IMPORTED_PROGRAM'
 $marker = 'external ELF: source build outside app'
 if (-not [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($artifact.ElfPath)).Contains($marker) -or

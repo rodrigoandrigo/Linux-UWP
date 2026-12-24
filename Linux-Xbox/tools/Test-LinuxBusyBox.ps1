@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 $elf = Join-Path $project 'Assets\LinuxUserspace\busybox.elf'
 $image = Join-Path $moco ('.native-kernel\busybox-check-' + [Guid]::NewGuid().ToString('N') + '.img')
 Copy-Item -LiteralPath (Join-Path $project 'Assets\LinuxHomeSeed.img') -Destination $image

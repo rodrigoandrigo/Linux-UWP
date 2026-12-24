@@ -1,7 +1,7 @@
 param([switch]$CliOnly)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco=[IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 $config=Join-Path $moco '.native-kernel\build-lkl-native\.config'
 if (!(Test-Path -LiteralPath $config) -or (Get-Content -LiteralPath $config -Raw) -notmatch '(?m)^CONFIG_UNIX=y\r?$') {
     throw 'Prepare-LklKernel.ps1 must build the kernel with UNIX enabled first.'

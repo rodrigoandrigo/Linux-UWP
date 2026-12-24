@@ -1,7 +1,7 @@
 param([switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 $package = Get-AppxPackage -Name 'cf54bea0-99ed-4294-8b71-0439d05fb5df'
 if (!$package) { throw 'Register the current Debug UWP app before testing.' }
 $executable = Join-Path $package.InstallLocation 'Linux-Xbox.exe'

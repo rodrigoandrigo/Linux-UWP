@@ -1,0 +1,141 @@
+{
+  "Renderer": "libweston-10.0.1/Pixman-0.42.2",
+  "Target": "x86_64-linux-musl",
+  "Files": [
+    {
+      "Name": "headless-backend.so",
+      "Bytes": 49544,
+      "Sha256": "BCC0C8BD0754B1728498366D01A7DCCD6A3AF01CEBCFDFA28E5A91859D5AC196"
+    },
+    {
+      "Name": "headless-backend.so.moco",
+      "Bytes": 64,
+      "Sha256": "730C01121FA3E7E007F3B3B7E6AC957E1D876ACCBBE067E6DE1F003A296EA2C6"
+    },
+    {
+      "Name": "libdrm.so.2",
+      "Bytes": 277120,
+      "Sha256": "4C3BA6776DDB06EA1790B6274DE7577251988F2B09D646C351052192266003C7"
+    },
+    {
+      "Name": "libdrm.so.2.moco",
+      "Bytes": 64,
+      "Sha256": "2ACF99C2AEA68977373297CD7A8CD8ADE22F16108D15BFC851036FDF7619B8A7"
+    },
+    {
+      "Name": "libffi.so.8",
+      "Bytes": 55608,
+      "Sha256": "9CCF5826EFFC34F1F097299E699A100C0DC4DF4B903CA542A45F7F9E16C1F791"
+    },
+    {
+      "Name": "libffi.so.8.moco",
+      "Bytes": 64,
+      "Sha256": "4F7BF173FB357E3A97DA911DD39B082B65F8B5F60C41AE37B3CB230215FC0E35"
+    },
+    {
+      "Name": "libpixman-1.so.0",
+      "Bytes": 2454984,
+      "Sha256": "789BDB0B40B0509EC9F0A6A908684A1955987ED5EC25FE6397C46FCA357CE051"
+    },
+    {
+      "Name": "libpixman-1.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "F2A6A01AD2F949769AB60518CBC8B9CBF5E9D8A77CD127E7D1F79EFC8BD57327"
+    },
+    {
+      "Name": "libwayland-client.so.0",
+      "Bytes": 160520,
+      "Sha256": "70567CB6A611011AACD708C8833B35F44C3CE71428063F4B3687B10799A49A26"
+    },
+    {
+      "Name": "libwayland-client.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "E2EDDBEAAB8C8C45DFAD1A009F003F5E82481386F0E229590788694B8AEC4B43"
+    },
+    {
+      "Name": "libwayland-server.so.0",
+      "Bytes": 229544,
+      "Sha256": "91904D6CFD53C1223E483F25C35BB7F187303DDAE726334DF891D3F282A31E5C"
+    },
+    {
+      "Name": "libwayland-server.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "4DEF1EB589FAF635E215319AE0734ADDFFDAE50D7DA31CE5665D9B96B95F4E81"
+    },
+    {
+      "Name": "libweston-10.so.0",
+      "Bytes": 1184752,
+      "Sha256": "CB968090CFFAF201A23483B2DEC7C7E2BB0D932ED03C63E7E505B16474F93435"
+    },
+    {
+      "Name": "libweston-10.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "155EDD0A8AA1419763A29125BA3220CD81EA1F9B0F68B81498B491A42F4E9251"
+    },
+    {
+      "Name": "libweston-desktop-10.so.0",
+      "Bytes": 319304,
+      "Sha256": "CAF887A43B0B47E0CBD778C2832833C00F2C95A0C1826A005942AE1D56F1AD3B"
+    },
+    {
+      "Name": "libweston-desktop-10.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "0D09261540C0182BDDA1E787B6405D602AFA7A714C0F54568EF6AEA9C7F84F27"
+    },
+    {
+      "Name": "libxkbcommon.so.0",
+      "Bytes": 729024,
+      "Sha256": "6C3F30693701CC54030F595BAEE326818519AFFF829FBB0CF018CF6AF48BEFDC"
+    },
+    {
+      "Name": "libxkbcommon.so.0.moco",
+      "Bytes": 64,
+      "Sha256": "B052A27AAFD27337B520B2210A8FFC7127A34F84A22D3CB9A3F392D277B21225"
+    },
+    {
+      "Name": "moco-desktop-app",
+      "Bytes": 108768,
+      "Sha256": "38B56EC12D5235A98DACF6D1C48C0A0CF677CA3052431DC42081AB40AFDB6DB7"
+    },
+    {
+      "Name": "moco-desktop-app.moco",
+      "Bytes": 64,
+      "Sha256": "5B95411E5DB219AF141E0160533174558533E087B2DD1C14D44CC6DC7E052266"
+    },
+    {
+      "Name": "moco-sessiond",
+      "Bytes": 30448,
+      "Sha256": "58F436B2FA6EBBA64C0838D69D087CC1D026B05CABF270F4BD9DC4E06002D00D"
+    },
+    {
+      "Name": "moco-sessiond.moco",
+      "Bytes": 64,
+      "Sha256": "E542E05C717F59512E1434EDBA8474C1668406075A2B3957397B9C80F99E1648"
+    },
+    {
+      "Name": "moco-wayland",
+      "Bytes": 85280,
+      "Sha256": "CAD751103950A7D3F818D65E2D3AAFB53C9CF85B834057DDB8DFAABBA0D7BB5D"
+    },
+    {
+      "Name": "moco-wayland-client",
+      "Bytes": 60616,
+      "Sha256": "E11BA351B10F4C384A995417FD25EDEE61FFC9BC5D40F9535C0702AFB8BCC633"
+    },
+    {
+      "Name": "moco-wayland-client.moco",
+      "Bytes": 64,
+      "Sha256": "4BF69FA27F0CCFE735B9A2B873CF67E7D20D20CC982020BE549AE90E3811280A"
+    },
+    {
+      "Name": "moco-wayland.moco",
+      "Bytes": 64,
+      "Sha256": "8C3696E34DC4A9C69FDB166221D4CDD923B7CC0DB83608E68FAE7D96D489B408"
+    },
+    {
+      "Name": "sources.lock.json",
+      "Bytes": 1489,
+      "Sha256": "30784A5E54872F434A9E2E517078AE9656A374132F50CFB4F3F76D58F9ABA50D"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$moco = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\MoCoLinux'))
 $cache = Join-Path $moco '.native-kernel'
 $archive = Join-Path $cache 'busybox-1.37.0.tar.bz2'
 $hash = '3311DFF32E746499F4DF0D5DF04D7EB396382D7E108BB9250E7B519B837043A4'

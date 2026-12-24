@@ -1,7 +1,7 @@
 param([switch]$NoLibcBuild)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 if (-not $NoLibcBuild) { & (Join-Path $PSScriptRoot 'Build-LinuxLibc.ps1') | Out-Host }
 & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }

@@ -5,6 +5,7 @@
 
 #include "pch.h"
 #include "DirectXPage.xaml.h"
+#include "AcceptanceDiagnostics.h"
 
 using namespace Linux_Xbox;
 
@@ -28,6 +29,16 @@ using namespace Windows::UI::Xaml::Navigation;
 /// </summary>
 App::App()
 {
+	InitializeDiagnosticLog(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data());
+    UnhandledException+=ref new Windows::UI::Xaml::UnhandledExceptionEventHandler([](Platform::Object^,Windows::UI::Xaml::UnhandledExceptionEventArgs^ args) {
+        moco::uwp::diagnostics::Emit("exception","unhandled HRESULT="+std::to_string(args->Exception.Value));moco::uwp::diagnostics::Flush();
+    });
+    Windows::System::MemoryManager::AppMemoryUsageIncreased+=ref new Windows::Foundation::EventHandler<Platform::Object^>([](Platform::Object^,Platform::Object^) {
+        moco::uwp::diagnostics::Emit("resources","memory usage increased; usage="+std::to_string(Windows::System::MemoryManager::AppMemoryUsage)+"; limit="+std::to_string(Windows::System::MemoryManager::AppMemoryUsageLimit));
+    });
+    Windows::System::MemoryManager::AppMemoryUsageLimitChanging+=ref new Windows::Foundation::EventHandler<Windows::System::AppMemoryUsageLimitChangingEventArgs^>([](Platform::Object^,Windows::System::AppMemoryUsageLimitChangingEventArgs^ args) {
+        moco::uwp::diagnostics::Emit("resources","memory limit changing; old="+std::to_string(args->OldLimit)+"; new="+std::to_string(args->NewLimit));moco::uwp::diagnostics::Flush();
+    });
 	Windows::UI::ViewManagement::ApplicationViewScaling::TrySetDisableLayoutScaling(true);
 	InitializeComponent();
 	Suspending += ref new SuspendingEventHandler(this, &App::OnSuspending);
@@ -87,6 +98,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 	Window::Current->Activate();
 	if (e->Arguments == "native-smoke") m_directXPage->RequestNativeSmoke();
 	if (e->Arguments == "kernel-boot") m_directXPage->RequestKernelBoot();
+    if(e->Arguments=="xbox-acceptance") m_directXPage->RequestXboxAcceptance(nullptr,false);
+    if(e->Arguments=="xbox-acceptance-persistence") m_directXPage->RequestXboxAcceptance(nullptr,true);
     if (e->Arguments == "linux-session") m_directXPage->RequestLinuxSession(false);
     if (e->Arguments == "linux-session-test") m_directXPage->RequestLinuxSession(true);
     if (e->Arguments == "linux-persistence-test") m_directXPage->RequestLinuxPersistenceCheck();
@@ -110,6 +123,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 /// <param name="e">Detalhes sobre a solicitação de suspensão.</param>
 void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 {
+    ++DiagnosticUi().lifecycle;
+    moco::uwp::diagnostics::Emit("lifecycle","suspending");moco::uwp::diagnostics::Flush();
 	(void) sender;	// Parâmetro não usado
 	(void) e;	// Parâmetro não usado
 
@@ -123,6 +138,8 @@ void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 /// <param name="args">Detalhes sobre a solicitação de retomada.</param>
 void App::OnResuming(Object ^sender, Object ^args)
 {
+    ++DiagnosticUi().lifecycle;
+    moco::uwp::diagnostics::Emit("lifecycle","resuming");
 	(void) sender; // Parâmetro não usado
 	(void) args; // Parâmetro não usado
 

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 $artifact = Get-Content -LiteralPath (Join-Path $project 'validation\linux-import-build.json') -Raw | ConvertFrom-Json
 $probe = Join-Path $moco '.native-kernel\host\kernel_boot_probe.exe'
 $cache = Join-Path $moco '.native-kernel'

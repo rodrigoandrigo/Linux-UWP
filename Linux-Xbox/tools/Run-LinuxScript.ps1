@@ -5,7 +5,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$moco = [IO.Path]::GetFullPath((Join-Path $project '..\..\MoCoLinux'))
+$moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 $package = Get-AppxPackage -Name 'cf54bea0-99ed-4294-8b71-0439d05fb5df'
 if ($package -and (Get-Process Linux-Xbox -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $package.InstallLocation 'Linux-Xbox.exe') })) { throw 'Exit Linux and close Linux-Xbox before opening its image in the scripted host.' }
 if (-not $ImagePath) {

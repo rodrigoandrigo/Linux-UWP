@@ -10,11 +10,14 @@
         <StackPanel HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24" MaxWidth="800">
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="sessionButton" Content="Iniciar Linux" Click="OnSessionClick" />
+                <Button x:Name="acceptanceButton" Content="Validar Xbox M6" Click="OnAcceptanceClick" Margin="12,0,0,0" />
                 <Button Content="Mostrar/ocultar terminal" Click="OnToggleTerminal" Margin="12,0,0,0" />
+                <Button x:Name="waylandButton" Content="Abrir desktop" Click="OnWaylandClick" Margin="12,0,0,0" IsEnabled="False" />
             </StackPanel>
+            <TextBlock x:Name="acceptanceStatus" Text="M6: validação de hardware pendente." Foreground="White" TextWrapping="Wrap" Margin="0,8,0,0" />
             <StackPanel x:Name="terminalPanel" Width="560" HorizontalAlignment="Left" Background="#DD080C14" Padding="12" Margin="0,12,0,0">
                 <ScrollViewer x:Name="terminalScroll" MaxHeight="350" VerticalScrollBarVisibility="Auto">
-                    <TextBlock x:Name="terminalOutput" Text="Inicie o Linux para abrir o terminal. Use graphics para gerar uma imagem pelo programa Linux."
+                    <TextBlock x:Name="terminalOutput" Text="Inicie o Linux e escolha Abrir desktop, ou digite session, para abrir os aplicativos."
                                FontFamily="Consolas" FontSize="16" Foreground="#FFB8F5CE" TextWrapping="Wrap" />
                 </ScrollViewer>
                 <TextBox x:Name="terminalCommand" PlaceholderText="Comando Linux (help para listar)" IsEnabled="False" KeyDown="OnTerminalKeyDown" Margin="0,10,0,0" MaxLength="254" />

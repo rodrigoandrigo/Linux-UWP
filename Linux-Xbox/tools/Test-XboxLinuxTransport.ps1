@@ -2,7 +2,7 @@
 $ErrorActionPreference='Stop'
 $root=Join-Path $PSScriptRoot ('..\validation\portal-transport-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $root -Force | Out-Null
-$python=(Get-Command python -ErrorAction Stop).Source
+$python='C:\msys64\ucrt64\bin\python.exe'
 $pwsh=(Get-Command pwsh -ErrorAction Stop).Source
 foreach($mode in @('success','stale','running','wrong-device','pending','ownership','early-failure','no-report','exited')) {
     $folder=Join-Path $root $mode; New-Item -ItemType Directory -Path $folder | Out-Null

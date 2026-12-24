@@ -9,7 +9,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 if ($ImageBase -lt 65536 -or $ImageBase % 65536 -or $ImageBase -ge 0x800000000000) { throw 'ImageBase must be a valid aligned x86-64 user address.' }
-$programs = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\MoCoLinux\src\colinux\os\uwp\user\programs'))
+$programs = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\MoCoLinux\src\colinux\os\uwp\user\programs'))
 if (-not $OutputDirectory) { $OutputDirectory = Join-Path $PSScriptRoot "..\x64\UserPrograms\$Name" }
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
@@ -23,7 +23,7 @@ foreach ($symbol in $Define) {
 }
 if ($Libc) {
     # Resolve from the known MoCoLinux source root rather than the app checkout.
-    $libcRoot = Join-Path ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\MoCoLinux'))) '.native-kernel\musl-native'
+    $libcRoot = Join-Path ([IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\MoCoLinux'))) '.native-kernel\musl-native'
     if (-not (Test-Path -LiteralPath (Join-Path $libcRoot 'lib\libc.a'))) { throw 'Run Build-LinuxLibc.ps1 first.' }
     $arguments += @('-isystem',(Join-Path $libcRoot 'include'),'-fstack-protector-strong',
         (Join-Path $libcRoot 'lib\crt1.o'),(Join-Path $libcRoot 'lib\crti.o'),

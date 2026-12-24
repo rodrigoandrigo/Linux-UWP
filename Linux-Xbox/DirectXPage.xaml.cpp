@@ -5,13 +5,14 @@
 
 #include "pch.h"
 #include "DirectXPage.xaml.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/user/native_smoke.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/native_smoke.h"
 #include <sstream>
-#include "../../MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/kernel/elf_exec.h"
-#include "../../MoCoLinux/src/colinux/os/uwp/kernel/lkl_host_api.h"
+#include "../MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h"
+#include "../MoCoLinux/src/colinux/os/uwp/kernel/elf_exec.h"
+#include "../MoCoLinux/src/colinux/os/uwp/kernel/lkl_host_api.h"
 #include <ppltasks.h>
 #include <fileapifromapp.h>
+#include "AcceptanceDiagnostics.h"
 
 using namespace Linux_Xbox;
 
@@ -67,6 +68,7 @@ void DirectXPage::RequestLinuxScriptTest(Platform::String^ script)
 }
 void DirectXPage::RequestQueuedLinuxTest()
 {
+    if(TryQueuedXboxAcceptance()) return;
     if (!sessionButton->IsEnabled || !m_main) return;
     // Device Portal launches without activation arguments. A one-shot request
     // in this app's LocalState reuses the existing isolated script driver.
@@ -128,6 +130,19 @@ void DirectXPage::DrainTerminal()
 }
 void DirectXPage::OnTerminalTick(Object^, Object^)
 {
+    if(m_acceptanceActive) {
+        if(++m_terminalTestTicks%10==0) moco::uwp::diagnostics::Emit("resources","sample usage="+std::to_string(Windows::System::MemoryManager::AppMemoryUsage)+"; limit="+std::to_string(Windows::System::MemoryManager::AppMemoryUsageLimit));
+        const auto record=TakeDiagnosticUi();
+        if(!record.empty()) {
+            const int count=MultiByteToWideChar(CP_UTF8,0,record.data(),static_cast<int>(record.size()),nullptr,0);
+            std::wstring text(static_cast<std::size_t>(count),L'\0');
+            if(count) MultiByteToWideChar(CP_UTF8,0,record.data(),static_cast<int>(record.size()),&text[0],count);
+            m_terminalTranscript+=text;
+            if(m_terminalTranscript.size()>32768) m_terminalTranscript.erase(0,m_terminalTranscript.size()-32768);
+            terminalOutput->Text=ref new Platform::String(m_terminalTranscript.c_str());
+        }
+        return;
+    }
     DrainTerminal();
     if (m_terminalValidation && !m_terminalTestScript.empty()) {
         ++m_terminalTestTicks;
@@ -168,7 +183,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
     nativeSmokeButton->IsEnabled = false;
     kernelBootButton->IsEnabled = false;
     diagnosticPanel->Visibility = Windows::UI::Xaml::Visibility::Collapsed;
-    terminalCommand->IsEnabled = true; terminalSend->IsEnabled = true;
+    terminalCommand->IsEnabled = true; terminalSend->IsEnabled = true; waylandButton->IsEnabled = true;
     m_terminalValidation = validation;
     m_scriptedInput = validation;
     if (validation) {
@@ -213,7 +228,15 @@ void DirectXPage::RequestLinuxSession(bool validation)
             const std::wstring userspace = std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data()) + L"\\Assets\\LinuxUserspace\\busybox.elf";
             moco::uwp::kernel::ExecImage bundled;
             const auto loaded = moco::uwp::kernel::LoadHostExecPackage(userspace.c_str(), (userspace + L".moco").c_str(), bundled);
-            if (!loaded) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled);
+            const std::wstring loader=std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data())+L"\\Assets\\LinuxUserspace\\ld-musl-x86_64.so.1";
+            moco::uwp::kernel::ExecImage interpreter;
+            const auto loaderStatus=loaded?loaded:moco::uwp::kernel::LoadHostExecPackage(loader.c_str(),(loader+L".moco").c_str(),interpreter);
+            moco::uwp::kernel::GraphicsBundle graphics;
+            const std::wstring graphicsPath=std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data())+L"\\Assets\\LinuxGraphics";
+            const auto graphicsStatus=loaderStatus?loaderStatus:moco::uwp::kernel::LoadHostGraphicsBundle(graphicsPath.c_str(),graphics);
+            if (!loaded && !loaderStatus && !graphicsStatus) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled,&interpreter,&graphics);
+            else if(!loaded && !loaderStatus) { result.status=graphicsStatus; result.terminalStatus=graphicsStatus; report << L"Falha ao validar Wayland: " << graphicsStatus << L"\n"; }
+            else if(!loaded) { result.status=loaderStatus; result.terminalStatus=loaderStatus; report << L"Falha ao validar o loader musl: " << loaderStatus << L"\n"; }
             else { result.status = loaded; result.terminalStatus = loaded; report << L"Falha ao validar o userspace Linux empacotado: " << loaded << L"\n"; }
         }
         else { result.status = -5; result.mount = -5; }
@@ -247,7 +270,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
         {
             page->m_terminalTimer->Stop();
             page->DrainTerminal();
-            page->terminalCommand->IsEnabled = false; page->terminalSend->IsEnabled = false;
+            page->terminalCommand->IsEnabled = false; page->terminalSend->IsEnabled = false; page->waylandButton->IsEnabled = false;
             page->m_terminalTranscript += summary->Data();
             page->m_terminalTranscript += L"Sessao encerrada. Reinicie o app para iniciar novamente.\nSESSION COMPLETE\n";
             auto transcript = ref new Platform::String(page->m_terminalTranscript.c_str());
@@ -376,6 +399,7 @@ DirectXPage::DirectXPage():
 		ref new TypedEventHandler<CoreWindow^, VisibilityChangedEventArgs^>(this, &DirectXPage::OnVisibilityChanged);
 
 	window->KeyDown += ref new TypedEventHandler<CoreWindow^, KeyEventArgs^>(this, &DirectXPage::OnGuestKeyDown);
+	window->Activated += ref new TypedEventHandler<CoreWindow^, WindowActivatedEventArgs^>(this, &DirectXPage::OnGuestActivated);
     window->KeyUp += ref new TypedEventHandler<CoreWindow^, KeyEventArgs^>(this, &DirectXPage::OnGuestKeyUp);
 
     DisplayInformation^ currentDisplayInformation = DisplayInformation::GetForCurrentView();
@@ -415,6 +439,7 @@ DirectXPage::DirectXPage():
 		m_coreInput->PointerPressed += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerPressed);
 		m_coreInput->PointerMoved += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerMoved);
 		m_coreInput->PointerReleased += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerReleased);
+		m_coreInput->PointerWheelChanged += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerWheel);
 
 		// Comece a processar as mensagens de entrada conforme forem entregues.
 		m_coreInput->Dispatcher->ProcessEvents(CoreProcessEventsOption::ProcessUntilQuit);
@@ -466,6 +491,7 @@ void DirectXPage::OnVisibilityChanged(CoreWindow^ sender, VisibilityChangedEvent
 	}
 	else
 	{
+		m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::FocusLost,0,0,0,false});
 		m_main->StopRenderLoop();
 	}
 }
@@ -570,13 +596,34 @@ void DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool press
 }
 void DirectXPage::OnGuestKeyDown(CoreWindow^ sender, KeyEventArgs^ e)
 {
+    if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;
+    if(e->KeyStatus.WasKeyDown) return;
     if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
         static_cast<std::uint32_t>(e->VirtualKey), 0, 0, true});
+}
+void DirectXPage::OnGuestActivated(CoreWindow^, WindowActivatedEventArgs^ e)
+{
+    if(m_main && e->WindowActivationState==CoreWindowActivationState::Deactivated)
+        m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::FocusLost,0,0,0,false});
+}
+void DirectXPage::OnPointerWheel(Object^, PointerEventArgs^ e)
+{
+    QueueGuestPointer(e,false,false);
+    if(m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Wheel,
+        static_cast<std::uint32_t>(e->CurrentPoint->Properties->MouseWheelDelta),0,0,false});
+}
+void DirectXPage::OnWaylandClick(Object^, Windows::UI::Xaml::RoutedEventArgs^)
+{
+    if(m_main) {
+        m_main->GetGuestDevices().FeedConsole("session\n");
+        terminalPanel->Visibility=Windows::UI::Xaml::Visibility::Collapsed;
+    }
 }
 void DirectXPage::OnGuestKeyUp(CoreWindow^ sender, KeyEventArgs^ e)
 {
     if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
         static_cast<std::uint32_t>(e->VirtualKey), 0, 0, false});
+    if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;
 }
 
 
