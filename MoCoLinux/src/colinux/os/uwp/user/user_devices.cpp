@@ -34,6 +34,7 @@ std::int64_t UserDevices::ConsoleWrite(UserAddressSpace& memory, std::uint64_t a
 }
 bool UserDevices::FeedConsole(const std::string& bytes)
 {
+    if(!lifecycle.AcceptInput()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (inputClosed_ || bytes.size() > ConsoleLimit - inputBytes_.size()) return false;
     inputBytes_.insert(inputBytes_.end(), bytes.begin(), bytes.end());
@@ -58,8 +59,13 @@ std::string UserDevices::TakeConsoleOutput()
     result.swap(output_);
     return result;
 }
+void UserDevices::ResetInput() {
+    std::lock_guard<std::mutex> lock(mutex_);events_.clear();inputDropped_=false;
+    events_.push_back({HostInput::Kind::FocusLost,0,0,0,false});
+}
 bool UserDevices::PushInput(const HostInput& input)
 {
+    if(input.kind!=HostInput::Kind::FocusLost && !lifecycle.AcceptInput()) return false;
     std::lock_guard<std::mutex> lock(mutex_);
     if (events_.size() == InputLimit) { inputDropped_=true; return false; }
     events_.push_back(input);

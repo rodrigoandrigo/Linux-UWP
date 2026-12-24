@@ -2,6 +2,8 @@
 #include "kernel_syscalls.h"
 #include "lkl_host_ops.h"
 #include "stat_abi.h"
+#include "lkl_disk.h"
+#include "../user/diagnostic_log.h"
 #include "../user/user_devices.h"
 #include "../user/native_host.h"
 #include <algorithm>
@@ -121,6 +123,7 @@ KernelSyscalls::KernelSyscalls(UserDevices* devices) : devices_(devices) {
     ++backendCount;
 }
 KernelSyscalls::~KernelSyscalls() {
+    if(devices_) devices_->lifecycle.Unregister(process_.pid);
     ReleaseIoPin();
     fs_.reset();
     files_.reset();
@@ -449,8 +452,30 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
     guest.nameLength=kernel.nameLength; guest.controlLength=kernel.controlLength; guest.flags=kernel.flags;
     return memory.CopyOut(frame.rsi,&guest,sizeof(guest)) ? result : -14;
 }
+bool KernelSyscalls::LifecycleReady() const {return devices_ && devices_->lifecycle.Ready();}
+void KernelSyscalls::ServiceLifecycle(UserAddressSpace& memory) {
+    if(!devices_ || !devices_->lifecycle.Ready()) return;
+    devices_->lifecycle.Service([&]()->std::int64_t {
+        auto error=memory.FlushFileMappings();if(!error) error=ContextCall(81);
+        if(!error && KernelDiskPresent() && !FlushKernelDisk()) error=-5;
+        diagnostics::Emit("lifecycle","M9 disk checkpoint; status="+std::to_string(error));diagnostics::Flush();return error;
+    });
+}
 bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memory, std::int64_t& result)
 {
+    if(frame.rax==LifecycleCall) {
+        if(!devices_) {result=-95;return true;}
+        const auto role=static_cast<unsigned>(frame.rsi);auto& lifecycle=devices_->lifecycle;
+        switch(frame.rdi) {
+        case 0:result=lifecycle.Register(role,process_.pid)?0:-22;break;
+        case 1:result=static_cast<std::int64_t>(lifecycle.Poll(role,process_.pid));break;
+        case 2:result=lifecycle.Ack(role,process_.pid,frame.rdx,static_cast<std::int64_t>(frame.r10))?0:-22;break;
+        case 3:result=static_cast<std::int64_t>(lifecycle.Resumed());break;
+        default:result=-22;break;
+        }
+        return true;
+    }
+
     result=memory.FlushFileMappings();
     if(result) return true;
     if(frame.rax==102 || frame.rax==104 || frame.rax==107 || frame.rax==108) {

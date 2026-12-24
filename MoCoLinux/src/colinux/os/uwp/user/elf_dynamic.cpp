@@ -114,7 +114,11 @@ Object Parse(const ProfiledElf& image,bool raw=false) {
     }
     auto sites=image.sites; std::sort(sites.begin(),sites.end()); Need(std::adjacent_find(sites.begin(),sites.end())==sites.end());
     Need(o.dynamic || !sites.empty());
-    for(auto site:sites) { Need(o.Contains(site,2,1)); auto at=o.Offset(site,2); Need(image.bytes[at]==15 && image.bytes[at+1]==5); }
+    for(auto encoded:sites) {
+        const auto site=SiteAddress(encoded);Need(o.Contains(site,2,1));const auto at=o.Offset(site,2);
+        if(encoded&FsSiteTag) {SoftwareFsInstruction d;Need(DecodeSoftwareFs(image.bytes.data()+at,(std::min)(std::size_t(15),image.bytes.size()-static_cast<std::size_t>(at)),d),-95);Need(o.Contains(site,d.length,1));}
+        else Need(image.bytes[at]==15 && image.bytes[at+1]==5);
+    }
     return o;
 }
 std::string Directory(const std::string& path) { const auto at=path.find_last_of('/'); return at==std::string::npos?".":(at==0?"/":path.substr(0,at)); }
@@ -166,7 +170,7 @@ std::int64_t PrepareMuslImage(const ProfiledElf& main,const ProfiledElf& interpr
         const auto appBias=low-app.low, ldsoBias=direct?appBias:Align(app.high+appBias,65536)-ldso.low;
         const auto headers=Align(ldso.high+ldsoBias,65536); Need(headers-low<Budget,-12);
         const auto count=(direct?0:app.segments.size())+ldso.segments.size()+1; Need(count<=128);
-        const auto bytes=Align(64+count*56,4096); ProfiledElf next; next.bytes.resize(static_cast<std::size_t>(bytes));
+        const auto bytes=Align(64+count*56,4096); ProfiledElf next;next.fsProfiled=app.image.fsProfiled && ldso.image.fsProfiled; next.bytes.resize(static_cast<std::size_t>(bytes));
         auto h=At<Ehdr>(main.bytes,0); h.type=2; h.entry=ldso.entry+ldsoBias; h.phoff=64; h.phnum=static_cast<std::uint16_t>(count); h.shoff=0; h.shnum=h.shentsize=h.shstr=0; Put(next.bytes,0,h);
         Phdr table{1,4,0,headers,headers,bytes,bytes,4096}; Put(next.bytes,64,table); std::size_t index=1;
         auto append=[&](const ModuleLayout& m,std::uint64_t bias) {
@@ -293,7 +297,7 @@ std::int64_t LinkProfiledModules(const ProfiledElf& main,const std::string& path
         // patching, exception tables, fork banks and failed-exec rollback.
         const auto headers=cursor; const auto headerSize=Align(64+(segments.size()+1)*56,4096);
         Ehdr h=objects[0].header; h.type=2; h.entry=entry; h.phoff=64; h.shoff=0; h.phnum=static_cast<std::uint16_t>(segments.size()+1); h.shentsize=h.shnum=h.shstr=0;
-        ProfiledElf linked; linked.bytes.resize(static_cast<std::size_t>(headerSize)); Put(linked.bytes,0,h);
+        ProfiledElf linked;linked.fsProfiled=std::all_of(objects.begin(),objects.end(),[](const Object& object) {return object.image.fsProfiled;}); linked.bytes.resize(static_cast<std::size_t>(headerSize)); Put(linked.bytes,0,h);
         linked.auxEntry=objects[0].bias+objects[0].header.entry; linked.auxPhnum=objects[0].header.phnum;
         const auto originalPhdr=objects[0].header.phoff;
         for(const auto& p:objects[0].loads) if(originalPhdr>=p.offset && originalPhdr-p.offset<=p.filesz && std::uint64_t(linked.auxPhnum)*56<=p.filesz-(originalPhdr-p.offset)) linked.auxPhdr=objects[0].bias+p.vaddr+originalPhdr-p.offset;

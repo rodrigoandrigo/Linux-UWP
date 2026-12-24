@@ -221,7 +221,7 @@ int main(int argc,char **argv)
     s.timer=wl_event_loop_add_timer(wl_display_get_event_loop(s.display),tick,&s); if(!s.timer) return 10;
     wl_event_source_timer_update(s.timer,16); weston_compositor_wake(s.compositor);
     puts("wayland: compositor ready; Esc exits");
-    if(s.session) {if(session_spawn(&s,0)) {s.failed=1;quit(s.compositor);}}
+    if(s.session) {lifecycle_register(1);if(session_spawn(&s,0)) {s.failed=1;quit(s.compositor);}}
     else for(int i=0;i<(s.test?3:2);++i) {
         s.children[i]=fork();
         if(!s.children[i]) { execl("/bin/moco-wayland-client","moco-wayland-client",i==2?"--negative":i?"blue":"red",s.test?"--test":"--interactive",NULL); _exit(127); }

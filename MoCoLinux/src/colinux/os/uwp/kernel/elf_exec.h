@@ -15,5 +15,5 @@ std::int64_t LoadMappedModule(const std::string&,std::int64_t,ExecImage&);
 std::int64_t LoadHostExecPackage(const wchar_t* elfPath, const wchar_t* profilePath, ExecImage& output);
 std::int64_t InstallVfsProgram(const std::string& name, const ExecImage& image);
 std::int64_t InstallExecImage(const char* path, const void* bytes, std::size_t size,
-    const std::uint64_t* sites, std::size_t count);
+    const std::uint64_t* sites, std::size_t count,bool fsProfiled=true);
 } } }

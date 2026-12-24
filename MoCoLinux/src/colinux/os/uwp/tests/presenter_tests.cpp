@@ -4,10 +4,39 @@
 #include <dxgi.h>
 #include <cstdio>
 #include <cstdlib>
+#include "../user/display_viewport.h"
+#include "../kernel/acceptance_capture.h"
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "FAIL presenter line %d: %s\n", __LINE__, #x); std::exit(1); } } while (0)
 void TestPresenter()
 {
+    {
+        std::vector<std::uint32_t> frame(1280*720,0xff142132);
+        for(unsigned y=60;y<100;++y) for(unsigned x=30;x<580;++x) frame[y*1280+x]=0xff234563;
+        for(unsigned y=400;y<440;++y) for(unsigned x=540;x<580;++x) frame[y*1280+x]=0xff658723;
+        wchar_t folder[MAX_PATH]{},path[MAX_PATH]{};CHECK(GetTempPathW(MAX_PATH,folder) && GetTempFileNameW(folder,L"gpu",0,path));
+        for(const auto size:{std::pair<unsigned,unsigned>{1280,720},{1200,900},{900,1200},{1920,1080},{2560,1080}}) {
+            CHECK(CaptureAcceptanceFrame(frame,path,size.first,size.second));
+            frame[80*1280+50]^=1;CHECK(!moco::uwp::GpuFrameMatches(path,frame));frame[80*1280+50]^=1;
+            HANDLE file=CreateFileW(path,GENERIC_WRITE,0,nullptr,OPEN_EXISTING,0,nullptr);CHECK(file!=INVALID_HANDLE_VALUE);
+            LARGE_INTEGER end;end.QuadPart=100;CHECK(SetFilePointerEx(file,end,nullptr,FILE_BEGIN) && SetEndOfFile(file));CloseHandle(file);
+            CHECK(!moco::uwp::GpuFrameMatches(path,frame));
+        }
+        CHECK(DeleteFileW(path));
+        std::puts("PASS: M7.1 shared GPU matcher with WARP readback at five aspect ratios, wrong RGB and truncated capture rejection");
+    }
+    for(const auto dimensions:{std::pair<float,float>{1280.f,720.f},{1920.f,1080.f},{3840.f,2160.f},{1024.f,768.f},{1000.f,1000.f},{2560.f,1080.f}}) {
+        const auto v=moco::uwp::FitDesktop(dimensions.first,dimensions.second);
+        CHECK(v.width<=dimensions.first && v.height<=dimensions.second);
+        CHECK(std::abs(v.width/v.height-1280.f/720.f)<0.001f);
+        int x=-1,y=-1;
+        CHECK(moco::uwp::DesktopPointer(dimensions.first,dimensions.second,v.x+v.width/2,v.y+v.height/2,x,y));
+        CHECK(x==640 && y==360);
+        CHECK(!moco::uwp::DesktopPointer(dimensions.first,dimensions.second,v.x-1,v.y-1,x,y));
+        CHECK(moco::uwp::DesktopPointer(dimensions.first,dimensions.second,-1,-1,x,y,true) && x==0 && y==0);
+    }
+    CHECK(moco::uwp::FitDesktop(0,720).width==0);
+    std::puts("PASS: responsive desktop viewport, aspect preservation, pointer alignment and letterbox/release bounds");
     using Microsoft::WRL::ComPtr;
     using namespace moco::uwp;
     ComPtr<ID3D11Device> device;

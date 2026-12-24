@@ -22,6 +22,16 @@ $sites = @($symbols | ForEach-Object {
         [Convert]::ToUInt64($address,16)
     }
 } | Sort-Object -Unique)
+# LLVM supplies instruction boundaries; never scan arbitrary ELF bytes for FS.
+$fsTag=[uint64]::Parse('8000000000000000',[Globalization.NumberStyles]::HexNumber)
+$disassembly=& (Join-Path $LlvmBin 'llvm-objdump.exe') -d --x86-asm-syntax=intel $ElfPath
+if($LASTEXITCODE) {throw 'FS instruction disassembly failed'}
+$fsSites=@($disassembly | ForEach-Object {
+ if($_ -match '(?:fs:|\b(?:rdfsbase|wrfsbase)\b)' -and $_ -match '^\s*([0-9a-fA-F]+):') {
+  ([Convert]::ToUInt64($Matches[1],16) -bor $fsTag)
+ }
+})
+$sites=@(@($sites)+@($fsSites) | Sort-Object -Unique)
 if ($sites.Count -gt 128) { throw 'Expected at most 128 explicit syscall-site symbols.' }
 $phoff = [BitConverter]::ToUInt64($bytes,32)
 $phsize = [BitConverter]::ToUInt16($bytes,54)
@@ -29,7 +39,9 @@ $phcount = [BitConverter]::ToUInt16($bytes,56)
 if ($phsize -ne 56 -or $phoff -gt $bytes.Length -or [uint64]$phcount * 56 -gt $bytes.Length - $phoff) {
     throw 'Invalid ELF program-header table.'
 }
-foreach ($site in $sites) {
+foreach ($encodedSite in $sites) {
+    $isFs=($encodedSite -band $fsTag) -ne 0
+    $site=$encodedSite -band 0x7fffffffffffffff
     $valid = $false
     for ($i=0; $i -lt $phcount; ++$i) {
         $p = [int]($phoff + $i * 56)
@@ -41,7 +53,7 @@ foreach ($site in $sites) {
         $delta = $site - $address
         if ($offset -gt $bytes.Length -or $delta -gt $bytes.Length - $offset -or $bytes.Length - $offset - $delta -lt 2) { continue }
         $index = [int]($offset + $delta)
-        if ($bytes[$index] -eq 0x0f -and $bytes[$index+1] -eq 0x05) { $valid = $true }
+        if ($isFs -or ($bytes[$index] -eq 0x0f -and $bytes[$index+1] -eq 0x05)) { $valid = $true }
     }
     if (-not $valid) { throw "Declared syscall site is not SYSCALL in an executable segment: $site" }
 }
@@ -51,7 +63,7 @@ $writer = [IO.BinaryWriter]::new([IO.File]::Create([IO.Path]::GetFullPath($Outpu
 try {
     $writer.Write([Text.Encoding]::ASCII.GetBytes('MOCOELF1'))
     $writer.Write([uint64]$bytes.Length); $writer.Write([uint64]$sites.Count)
-    $writer.Write([byte[]]$digest); $writer.Write([uint64]0)
+    $writer.Write([byte[]]$digest); $writer.Write([uint64]1)
     foreach ($site in $sites) { $writer.Write([uint64]$site) }
 } finally { $writer.Dispose() }
 Write-Output "Generated matching ELF syscall profile: $OutputPath"

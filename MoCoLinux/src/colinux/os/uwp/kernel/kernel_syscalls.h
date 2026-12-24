@@ -28,6 +28,8 @@ public:
     void SetCooperative(bool enabled) override { cooperative_=enabled; }
     bool IoPending() const override { return ioPending_; }
     bool IoReady() override;
+    bool LifecycleReady() const override;
+    void ServiceLifecycle(UserAddressSpace&) override;
     std::int64_t ReadClock(std::int32_t,std::int64_t&,std::int64_t&) override;
     std::int64_t InterruptIo(const X64SyscallFrame&,UserAddressSpace&,bool&) override;
     void CancelIo() override {

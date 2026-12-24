@@ -20,6 +20,8 @@ public:
     virtual std::int64_t CommitExec() { return 0; }
     virtual NativeProcessState* ProcessState() { return nullptr; }
     virtual void SetCooperative(bool) {}
+    virtual bool LifecycleReady() const {return false;}
+    virtual void ServiceLifecycle(UserAddressSpace&) {}
     virtual bool IoPending() const { return false; }
     virtual std::int64_t ReadClock(std::int32_t,std::int64_t&,std::int64_t&) { return -95; }
     virtual bool IoReady() { return true; }

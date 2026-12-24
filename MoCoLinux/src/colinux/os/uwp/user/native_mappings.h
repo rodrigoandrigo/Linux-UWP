@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
+#include "native_fs_probe.h"
 #include "native_region.h"
 #include "user_address_space.h"
 #include <algorithm>
@@ -211,8 +212,17 @@ public:
         }
         return false;
     }
+    bool ModuleFs(std::uint64_t address,SoftwareFsInstruction& instruction) const {
+        if(!ModuleCode(address)) return false;
+        for(const auto& m:mappings_) if(m.module) {
+            const auto bias=reinterpret_cast<std::uintptr_t>(m.region->Base())-m.module->low;
+            for(const auto& site:m.module->fsInstructions) if(address==bias+site.address) {instruction=site.instruction;return true;}
+        }
+        return false;
+    }
     bool HasModules() const { for(const auto& m:mappings_) if(m.module) return true; return false; }
     std::int64_t MapExecutableModule(const ModuleLayout& image,ModuleMapInfo& info) override try {
+        if(!RuntimeUsesNativeFs() && !image.image.fsProfiled) return -95;
         if(!moduleHandler_ || image.high<=image.low || image.high-image.low>60*1024*1024 || !image.dynamic || (!image.interpreter.empty() && image.interpreter!=MuslInterpreter)) return -95;
         const auto span=image.high-image.low,total=span+65536;
         if(total>64*1024*1024-allocated_ || mappings_.size()>=256) return -12;
@@ -228,7 +238,18 @@ public:
                 !m.region->Write(static_cast<std::size_t>(s.address-image.low),image.image.bytes.data()+s.offset,static_cast<std::size_t>(s.fileSize))) return -13;
             std::fill(m.present.begin()+static_cast<std::size_t>(start/4096),m.present.begin()+static_cast<std::size_t>((start+size)/4096),static_cast<unsigned char>(1));
         }
-        for(auto site:image.image.sites) { const unsigned char trap[]={15,11}; if(!m.region->Write(static_cast<std::size_t>(site-image.low),trap,2)) return -8; }
+        for(auto encoded:image.image.sites) {
+            const auto site=SiteAddress(encoded);const unsigned char trap[]={15,11};
+            if(encoded&FsSiteTag) {
+                unsigned char bytes[15]{};std::size_t available=0;
+                for(const auto& segment:image.segments) if((segment.flags&1) && site>=segment.address && site-segment.address<segment.fileSize) available=static_cast<std::size_t>((std::min)(std::uint64_t(15),segment.fileSize-(site-segment.address)));
+                SoftwareFsInstruction instruction;
+                if(!available || !m.region->Read(static_cast<std::size_t>(site-image.low),bytes,available) || !DecodeSoftwareFs(bytes,available,instruction)) return -95;
+                layout->fsInstructions.push_back({site,instruction});
+                if(RuntimeUsesNativeFs()) continue;
+            }
+            if(!m.region->Write(static_cast<std::size_t>(site-image.low),trap,2)) return -8;
+        }
         for(const auto& s:image.segments) {
             const auto start=(s.address&~std::uint64_t(4095))-image.low,end=(s.address+s.size+4095)&~std::uint64_t(4095);
             const auto access=(s.flags&1)?NativeRegion::Access::ExecuteRead:((s.flags&2)?NativeRegion::Access::ReadWrite:NativeRegion::Access::Read);

@@ -1,3 +1,4 @@
+#include "native_fs_probe.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "native_elf.h"
 #include "native_region.h"
@@ -73,6 +74,7 @@ public:
     void ModuleHandler(void* handler,void* cookie) { mappings_.ModuleHandler(handler,cookie); }
     bool ModuleCode(std::uint64_t a) const { return mappings_.ModuleCode(a); }
     bool ModuleSite(std::uint64_t a) const { return mappings_.ModuleSite(a); }
+    bool ModuleFs(std::uint64_t a,SoftwareFsInstruction& d) const {return mappings_.ModuleFs(a,d);}
     std::int64_t Protect(std::uint64_t a, std::uint64_t n, unsigned p) override {
         if(p==1 && n && region_.SealRead(a,n)) return 0;
         return mappings_.Protect(a, n, p);
@@ -113,8 +115,9 @@ struct Session {
     unsigned fsRepairRepeats=0;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> executable;
     std::vector<std::uint64_t> sites;
+    std::map<std::uint64_t,SoftwareFsInstruction> fsSites;
     NativeElfResult result;
-    bool fsEnabled = IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE) != FALSE;
+    bool fsEnabled = RuntimeUsesNativeFs();
     std::uint64_t hostFs = fsEnabled ? MocoNativeReadFsBase() : 0, guestFs = 0;
     CONTEXT continuation{};
 
@@ -262,6 +265,21 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
     if (session && session->fsEnabled) MocoNativeWriteFsBase(session->hostFs);
     if (!session || !session->state.savedStack || (exception->ExceptionFlags & EXCEPTION_UNWINDING))
         return ExceptionContinueSearch;
+    EXCEPTION_RECORD softwareFault{};
+    if(!session->fsEnabled && exception->ExceptionCode==EXCEPTION_ILLEGAL_INSTRUCTION) {
+        SoftwareFsInstruction instruction;const auto found=session->fsSites.find(context->Rip);
+        const bool profiled=found!=session->fsSites.end() || session->memory.ModuleFs(context->Rip,instruction);
+        if(profiled) {
+            if(found!=session->fsSites.end()) instruction=found->second;
+            std::uint64_t address=0;
+            if(ExecuteSoftwareFs(instruction,*context,session->guestFs,session->memory,address)) {
+                ++session->result.softwareTlsInstructions;return ExceptionContinueExecution;
+            }
+            softwareFault=*exception;softwareFault.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;
+            softwareFault.NumberParameters=2;softwareFault.ExceptionInformation[0]=instruction.memoryDestination && instruction.operation!=SoftwareFsInstruction::Compare && instruction.operation!=SoftwareFsInstruction::Test?1:0;
+            softwareFault.ExceptionInformation[1]=address;exception=&softwareFault;
+        }
+    }
     if (exception->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION &&
         (std::binary_search(session->sites.begin(), session->sites.end(), context->Rip) || session->memory.ModuleSite(context->Rip))) {
         ++session->result.syscallCount;
@@ -347,8 +365,7 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
             else if (frame.rax==59 && (session->grouped || session->process->pid!=session->process->ProcessId())) frame.rax=static_cast<std::uint64_t>(-95LL);
             else if (frame.rax == 158) { // arch_prctl: native Linux FS TLS; Windows GS is never changed
                 std::int64_t status;
-                if (!session->fsEnabled) status = -95;
-                else if (static_cast<uint32_t>(frame.rdi) == 0x1002) {
+                if (static_cast<uint32_t>(frame.rdi) == 0x1002) {
                     if (frame.rsi >= UserMmu::UserEnd) status = -1;
                     else { session->guestFs = frame.rsi; status = 0; }
                 } else if (static_cast<uint32_t>(frame.rdi) == 0x1003)
@@ -377,7 +394,7 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
                 context->Rcx = context->Rip + 2;
                 context->R11 = context->EFlags;
                 context->Rip += 2;
-                if(boundary) { PauseGuest(*session,*context,0x104,false); return ExceptionContinueExecution; }
+                if(boundary || (session->backend && session->backend->LifecycleReady())) { PauseGuest(*session,*context,0x104,false); return ExceptionContinueExecution; }
                 if (!DeliverWaitSignal(*session, *context,frame.rax==static_cast<std::uint64_t>(-4LL))) { LeaveGuest(*session, *context); return ExceptionContinueExecution; }
                 if (session->fsEnabled) MocoNativeWriteFsBase(session->guestFs);
                 return ExceptionContinueExecution;
@@ -417,6 +434,7 @@ struct NativeProgram {
     std::uint64_t entry=0, initialWords=0, wordCount=0, argv0=0, signalThunk=0;
     std::uint64_t tlsThunk=0, tlsData=0;
     std::vector<std::uint64_t> sites;
+    std::map<std::uint64_t,SoftwareFsInstruction> fsSites;
     std::vector<std::pair<std::uint64_t,std::uint64_t>> executable;
     std::vector<RUNTIME_FUNCTION> functions;
 };
@@ -426,7 +444,7 @@ std::shared_ptr<NativeProgram> CaptureProgram(Session& session, Registration& re
     program->entry=entry; program->initialWords=session.state.initialWords; program->wordCount=session.state.wordCount;
     program->argv0=session.state.argv0; program->signalThunk=session.signalThunk;
     program->tlsThunk=session.tlsThunk; program->tlsData=session.tlsData;
-    program->sites=session.sites; program->executable=session.executable; program->functions=registration.functions;
+    program->sites=session.sites;program->fsSites=session.fsSites; program->executable=session.executable; program->functions=registration.functions;
     return program;
 }
 struct FutexKey {
@@ -642,7 +660,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             if (!registration.registered) return false;
         }
         activeProgram=task.program;
-        session.sites=task.program->sites; session.executable=task.program->executable; session.signalThunk=task.program->signalThunk;
+        session.sites=task.program->sites;session.fsSites=task.program->fsSites; session.executable=task.program->executable; session.signalThunk=task.program->signalThunk;
         session.tlsThunk=task.program->tlsThunk; session.tlsData=task.program->tlsData;
         session.state.initialWords=task.program->initialWords; session.state.wordCount=task.program->wordCount;
         session.state.argv0=task.program->argv0;
@@ -691,6 +709,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
     };
     bool resume=false, terminated=false;
     for (;;) {
+        if(session.backend) session.backend->ServiceLifecycle(session.memory);
         session.state.resumeContext=resume ? &session.continuation : nullptr;
         session.state.resumeBytes=nullptr;
         session.state.resumeFs=session.guestFs; session.state.fsEnabled=session.fsEnabled;
@@ -845,8 +864,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                         child->owned=active.backend->CloneProcess(nextPid,error,clone.flags&0x10600);
                         if (child->owned) {
                             child->backend=child->owned.get(); child->pid=nextPid; child->parent=active.pid;
-                            if ((clone.flags&0x00080000) && !session.fsEnabled) error=-95;
-                            else {
+                            {
                                 if (clone.flags&0x00080000) child->fs=clone.tls;
                                 if (auto process=child->backend->ProcessState()) process->clearTid=(clone.flags&0x00200000) ? clone.childTid : 0;
                                 // Linux's parent/child put_user TID stores are best effort.
@@ -1053,7 +1071,10 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             }
             break;
         }
-        if (!selected && blocked) Sleep(1);
+        if (!selected && blocked) {
+            for(const auto& task:tasks) if(task && task->backend && !task->zombie) {task->backend->ServiceLifecycle(session.memory);break;}
+            Sleep(1);
+        }
         } while (!selected && blocked);
         if (!selected) { session.result.status=-35; break; }
     }
@@ -1099,19 +1120,28 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
                 result.status = -14; return result;
             }
         }
+        session.fsSites.clear();
         session.sites.assign(syscallSites, syscallSites + siteCount);
         std::sort(session.sites.begin(), session.sites.end());
         if (std::adjacent_find(session.sites.begin(), session.sites.end()) != session.sites.end()) {
             result.status = -22; return result;
         }
-        for (auto site : session.sites) {
+        for (auto encoded : session.sites) {
+            const auto site=SiteAddress(encoded);
             bool executable = false;
             for (const auto& segment : staged.segments)
                 if ((segment.elfFlags & 1) && site >= segment.address &&
                     segment.size >= 2 && site - segment.address <= segment.size - 2) executable = true;
             unsigned char instruction[2];
             if (!executable || site < low || !session.region.Read(static_cast<std::size_t>(site - low), instruction, 2) ||
-                instruction[0] != 0x0f || instruction[1] != 0x05) { result.status = -8; return result; }
+                (!(encoded&FsSiteTag) && (instruction[0] != 0x0f || instruction[1] != 0x05))) { result.status = -8; return result; }
+            if(encoded&FsSiteTag) {
+                unsigned char bytesFs[15]{};std::size_t available=0;
+                for(const auto& segment:staged.segments) if((segment.elfFlags&1) && site>=segment.address && site-segment.address<segment.size) available=static_cast<std::size_t>((std::min)(std::uint64_t(15),segment.size-(site-segment.address)));
+                SoftwareFsInstruction decoded;
+                if(!available || !session.region.Read(static_cast<std::size_t>(site-low),bytesFs,available) || !DecodeSoftwareFs(bytesFs,available,decoded)) {result.status=-95;return result;}
+                session.fsSites.emplace(site,decoded);if(session.fsEnabled) continue;
+            }
             const unsigned char trap[] = {0x0f, 0x0b};
             if (!session.region.Write(static_cast<std::size_t>(site - low), trap, 2)) { result.status = -14; return result; }
         }
@@ -1144,7 +1174,10 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
         if (args.argv.empty() && !append("")) { result.status = -7; return result; }
         for (const auto& value : args.argv) if (!append(value)) { result.status = -7; return result; }
         words.push_back(0);
-        for (const auto& value : args.environment) if (!append(value)) { result.status = -7; return result; }
+        auto environment=args.environment;
+        environment.erase(std::remove_if(environment.begin(),environment.end(),[](const std::string& value) {return value.compare(0,17,"MOCO_TLS_BACKEND=")==0;}),environment.end());
+        environment.push_back(std::string("MOCO_TLS_BACKEND=")+(session.fsEnabled?"native":"software"));
+        for (const auto& value : environment) if (!append(value)) { result.status = -7; return result; }
         words.push_back(0);
         if (staged.programHeaders) words.insert(words.end(), {3, args.auxPhdr ? args.auxPhdr : staged.programHeaders,
             4, staged.programHeaderSize, 5, args.auxPhnum ? args.auxPhnum : staged.programHeaderCount});
@@ -1263,7 +1296,7 @@ NativeElfResult RunTrustedStaticElf(const void* bytes,std::size_t size,const std
 {
 #if defined(_M_X64)
     NativeWorkerJob job{bytes,size,sites,count,devices,backend,arguments,{}};
-    const bool callerFsEnabled=IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE)!=FALSE;
+    const bool callerFsEnabled=NativeFsAvailable();
     const auto callerFs=callerFsEnabled ? MocoNativeReadFsBase() : 0;
     // A dedicated Windows scheduler worker owns the committed guest stacks.
     // Its separate reservation does not depend on a UWP thread-pool stack.

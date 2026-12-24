@@ -188,12 +188,12 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         if (!installed) installed = InstallExecImage("/bin/moco-argv", argvfixture::Image, sizeof(argvfixture::Image),
             argvfixture::Sites, sizeof(argvfixture::Sites)/sizeof(argvfixture::Sites[0]));
         if (!installed && bundledUserspace) installed = InstallExecImage("/bin/busybox", bundledUserspace->bytes.data(), bundledUserspace->bytes.size(),
-            bundledUserspace->sites.data(), bundledUserspace->sites.size());
+            bundledUserspace->sites.data(), bundledUserspace->sites.size(),bundledUserspace->fsProfiled);
         if(!installed && bundledInterpreter) {
             const char lib[]="/lib", alias[]="/lib/libc.so", target[]="ld-musl-x86_64.so.1";
             const char profileAlias[]="/lib/libc.so.moco",profileTarget[]="ld-musl-x86_64.so.1.moco";
             installed=Call(34,-100,Pointer(lib),0755); if(installed==-17) installed=0;
-            if(!installed) installed=InstallExecImage(MuslInterpreter,bundledInterpreter->bytes.data(),bundledInterpreter->bytes.size(),bundledInterpreter->sites.data(),bundledInterpreter->sites.size());
+            if(!installed) installed=InstallExecImage(MuslInterpreter,bundledInterpreter->bytes.data(),bundledInterpreter->bytes.size(),bundledInterpreter->sites.data(),bundledInterpreter->sites.size(),bundledInterpreter->fsProfiled);
             if(!installed) installed=Call(36,Pointer(target),-100,Pointer(alias));
             if(!installed) installed=Call(36,Pointer(profileTarget),-100,Pointer(profileAlias));
         }
@@ -202,7 +202,7 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
             for(const auto directory:directories) { if(installed) break; installed=Call(34,-100,Pointer(directory),0700); if(installed==-17) installed=0; }
             for(const auto& item:*graphics) {
                 if(installed) break;
-                installed=InstallExecImage(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size(),item.second.sites.data(),item.second.sites.size());
+                installed=InstallExecImage(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size(),item.second.sites.data(),item.second.sites.size(),item.second.fsProfiled);
             }
         }
         ExecImage image;
@@ -224,6 +224,7 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
                 result.terminalResumes += elf.resumeCount;
                 result.terminalYields += elf.yieldCount;
                 result.terminalTlsRecoveries += elf.tlsRecoveries;
+                result.softwareTlsInstructions+=elf.softwareTlsInstructions;
                 result.vmSnapshotBytes+=elf.vmSnapshotBytes; result.vmPeakSnapshotBytes=(std::max)(result.vmPeakSnapshotBytes,elf.vmPeakSnapshotBytes);
                 result.execTransitions += elf.execCount;
                 if (!elf.execRequested || elf.status) break;
@@ -266,6 +267,8 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
 }
 KernelBootResult RunKernelBootProbe() { return RunKernel(nullptr, nullptr); }
 KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics) {
+    devices.lifecycle.Begin();
+    struct EndLifecycle {UserDevices& devices;~EndLifecycle(){devices.lifecycle.End();}} end{devices};
     return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics);
 }
 } } }

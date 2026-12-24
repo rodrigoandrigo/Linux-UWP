@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Included by the existing compositor: supervision shares its event loop. */
 #include <sys/socket.h>
+#include "session_lifecycle.h"
 static const char *session_apps[]={"service","files","editor","terminal"};
 static int session_spawn(struct shell *s,int index)
 {
@@ -26,6 +27,9 @@ static void session_activate(struct shell *s,const char *name)
 }
 static void session_tick(struct shell *s)
 {
+    const long generation=lifecycle_checkpoint(1);
+    if(generation>0) lifecycle_ack(1,generation,0);
+    if(lifecycle_resumed(1)) weston_compositor_damage_all(s->compositor);
     char message[128];ssize_t n;
     while(s->control>=0 && (n=recv(s->control,message,sizeof message-1,MSG_DONTWAIT))>0) {
         message[n]=0;

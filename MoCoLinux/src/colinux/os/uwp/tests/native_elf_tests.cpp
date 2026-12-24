@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "../user/native_elf.h"
 #include "../user/native_mappings.h"
+#include "../user/native_fs_probe.h"
 #include "fixtures/native_smoke_image.h"
 #include <cstdio>
 #include <cstdlib>
@@ -83,7 +84,7 @@ void TestNativeElf()
     const auto repeat = RunTrustedStaticElf(fixture::Image, sizeof(fixture::Image), fixture::Sites, 3, devices);
     if (repeat.status || repeat.exitCode != 37) std::exit(1);
     std::puts("PASS: syscall site validation, guest fault return, function-table cleanup and repeat execution");
-    if (IsProcessorFeaturePresent(PF_RDWRFSGSBASE_AVAILABLE)) {
+    if (NativeFsAvailable()) {
         const auto original = MocoNativeReadFsBase();
         std::uint64_t sentinelData = 0x1234;
         const auto sentinel = reinterpret_cast<std::uint64_t>(&sentinelData);

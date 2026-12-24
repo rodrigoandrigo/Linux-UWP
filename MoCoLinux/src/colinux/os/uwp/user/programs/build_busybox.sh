@@ -35,6 +35,11 @@ done
 cd "$source"
 if [ ! -f .config ]; then make -s HOSTCC=gcc allnoconfig > ../busybox-config.log 2>&1; fi
 changed=no
+# Applets executed by ash must re-exec the packaged binary, not /proc/self/exe.
+if ! grep -q '^CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"$' .config; then
+    sed -i 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"|' .config
+    changed=yes
+fi
 for option in BUSYBOX STATIC LFS SHOW_USAGE LS FEATURE_LS_TIMESTAMPS FEATURE_LS_FILETYPES FEATURE_LS_RECURSIVE FEATURE_LS_SORTFILES FEATURE_LS_USERNAME CAT ECHO UNAME PWD WC HEAD TRUE FALSE KILL ASH ASH_ECHO ASH_PRINTF ASH_TEST ASH_GETOPTS FEATURE_SH_MATH FEATURE_SH_MATH_64 FEATURE_SH_STANDALONE FEATURE_SH_NOFORK; do
     if grep -q "^# CONFIG_${option} is not set$" .config; then
         sed -i "s/^# CONFIG_${option} is not set$/CONFIG_${option}=y/" .config

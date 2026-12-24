@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define _GNU_SOURCE
 #include "session_ipc.h"
+#include "session_lifecycle.h"
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -57,7 +58,11 @@ int main(int argc,char **argv)
     if(send(control,"READY",5,MSG_NOSIGNAL)!=5) return 9;
     struct pollfd peers[10]; for(int i=0;i<10;++i) peers[i]=(struct pollfd){-1,POLLIN,0};
     peers[0].fd=listener; peers[1].fd=control;
+    lifecycle_register(16);
     while(running) {
+        const long generation=lifecycle_checkpoint(16);
+        if(generation>0) {int error=fsync(audit)?-errno:0;lifecycle_ack(16,generation,error);}
+        lifecycle_resumed(16);
         int result=poll(peers,10,500); if(result<0) { if(errno==EINTR) continue; break; }
         if(peers[1].revents) break; /* Supervisor EOF or shutdown. */
         if(peers[0].revents&POLLIN) {

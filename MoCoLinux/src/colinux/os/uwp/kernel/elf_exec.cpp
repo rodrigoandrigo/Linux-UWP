@@ -2,6 +2,7 @@
 #include "elf_exec.h"
 #include "lkl_host_ops.h"
 #include "../user/elf_stage.h"
+#include "../user/native_fs_probe.h"
 #include <windows.h>
 #include <bcrypt.h>
 #include <fileapifromapp.h>
@@ -132,10 +133,12 @@ static std::int64_t DecodeExecProfile(ExecImage image, const std::vector<unsigne
     Profile header;
     std::memcpy(&header, profile.data(), sizeof(header));
     unsigned char digest[32];
-    if (std::memcmp(header.magic, "MOCOELF1", 8) || header.reserved || header.count > 128 ||
+    if (std::memcmp(header.magic, "MOCOELF1", 8) || header.reserved>1 || header.count > 128 ||
         header.imageBytes != image.bytes.size() || profile.size() != sizeof(header) + header.count * 8) return -8;
     if (!Digest(image.bytes.data(), image.bytes.size(), digest)) return -5;
     if (std::memcmp(digest, header.digest, sizeof(digest))) return -8;
+    image.fsProfiled=header.reserved==1;
+    if(!image.fsProfiled && !RuntimeUsesNativeFs()) return -95;
     image.sites.resize(static_cast<std::size_t>(header.count));
     if(!image.sites.empty()) std::memcpy(image.sites.data(), profile.data()+sizeof(header), image.sites.size()*8);
     std::sort(image.sites.begin(), image.sites.end());
@@ -159,21 +162,23 @@ static std::int64_t DecodeExecProfile(ExecImage image, const std::vector<unsigne
         high = (std::max)(high, segment.address + segment.size);
     }
     if (((high + 65535) & ~std::uint64_t(65535)) - low > 63 * 1024 * 1024) return -12;
-    for (auto site : image.sites) {
+    for (auto encoded : image.sites) {
+        const auto site=SiteAddress(encoded);
+        if((encoded&FsSiteTag) && header.reserved!=1) return -8;
         bool executable = false;
         for (const auto& segment : staged.segments)
             if ((segment.elfFlags & 1) && site >= segment.address && segment.size >= 2 && site-segment.address <= segment.size-2) executable = true;
         unsigned char instruction[2];
-        if (!executable || !staged.memory->CopyIn(instruction, site, 2) || instruction[0] != 0x0f || instruction[1] != 0x05) return -8;
+        if (!executable || !staged.memory->CopyIn(instruction, site, 2) || (!(encoded&FsSiteTag) && (instruction[0] != 0x0f || instruction[1] != 0x05))) return -8;
     }
     output = std::move(image);
     return 0;
 }
-std::int64_t InstallExecImage(const char* path, const void* bytes, std::size_t size, const std::uint64_t* sites, std::size_t count) {
+std::int64_t InstallExecImage(const char* path, const void* bytes, std::size_t size, const std::uint64_t* sites, std::size_t count,bool fsProfiled) {
     if (!bytes || !size || size > 16 * 1024 * 1024 || (!sites && count) || count > 128) return -22;
     Profile header{};
     std::memcpy(header.magic, "MOCOELF1", 8);
-    header.imageBytes = size; header.count = count;
+    header.imageBytes = size; header.count = count;header.reserved=fsProfiled?1:0;
     if (!Digest(bytes, size, header.digest)) return -5;
     std::vector<unsigned char> profile(sizeof(header) + count*8);
     std::memcpy(profile.data(), &header, sizeof(header));
@@ -236,7 +241,7 @@ std::int64_t InstallVfsProgram(const std::string& name, const ExecImage& image) 
     result = Call(34, -100, Pointer(temporary.c_str()), 0755);
     if (result) return result; // never reuse a directory from an interrupted install
     const auto program = temporary + "/program";
-    result = InstallExecImage(program.c_str(), image.bytes.data(), image.bytes.size(), image.sites.data(), image.sites.size());
+    result = InstallExecImage(program.c_str(), image.bytes.data(), image.bytes.size(), image.sites.data(), image.sites.size(),image.fsProfiled);
     if (!result) result = Call(276, -100, Pointer(temporary.c_str()), -100, Pointer(destination.c_str()), 1); // RENAME_NOREPLACE
     if (result) {
         const auto profile = program + ".moco";

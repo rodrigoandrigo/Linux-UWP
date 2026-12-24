@@ -10,6 +10,7 @@ struct NativeElfResult {
     std::uint64_t resumeCount = 0;
     std::uint64_t yieldCount = 0;
     std::uint64_t tlsRecoveries = 0;
+    std::uint64_t softwareTlsInstructions = 0;
     std::uint64_t execCount = 0;
     std::uint64_t vmSnapshotBytes=0, vmPeakSnapshotBytes=0;
     std::uint64_t faultInstruction = 0, faultAddress = 0;

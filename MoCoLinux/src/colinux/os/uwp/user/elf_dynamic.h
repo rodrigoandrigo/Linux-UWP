@@ -5,9 +5,11 @@
 #include <string>
 #include <functional>
 #include <memory>
+#include "software_fs.h"
 namespace moco { namespace uwp {
 class UserMappedFile;
 struct ProfiledElf {
+    bool fsProfiled=true; // Explicitly constructed trusted images; file decoder sets the on-disk version.
     std::vector<unsigned char> bytes;
     std::vector<std::uint64_t> sites;
     std::uint64_t auxEntry=0,auxPhdr=0;
@@ -22,6 +24,7 @@ constexpr std::uint64_t MapProfiledModuleCall=0x4d4f4301;
 struct ModuleSegment { std::uint64_t address,size,offset,fileSize; unsigned flags; };
 struct ModuleLayout {
     ProfiledElf image;
+    std::vector<SoftwareFsSite> fsInstructions;
     std::shared_ptr<UserMappedFile> fileAnchor;
     std::vector<ModuleSegment> segments;
     std::string interpreter;

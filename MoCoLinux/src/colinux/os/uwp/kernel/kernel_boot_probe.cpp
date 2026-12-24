@@ -9,6 +9,9 @@
 #include <chrono>
 #include <cstring>
 #include "desktop_probe.h"
+#include "m7_probe.h"
+#include "acceptance_capture.h"
+#include "acceptance_disk.h"
 int wmain(int argc, wchar_t** argv)
 {
     wchar_t diagnosticPath[32768]{};
@@ -18,15 +21,42 @@ int wmain(int argc, wchar_t** argv)
         moco::uwp::diagnostics::SetCallback([](const std::string&) {});
         moco::uwp::diagnostics::Correlate("host-component-validation");
     }
-    if(argc>1 && (std::wstring(argv[1])==L"desktop" || std::wstring(argv[1])==L"desktop-verify")) {
+    if(argc>1 && std::wstring(argv[1])==L"m7") {
+        if(argc!=6) return 2;
+        moco::uwp::UserDevices devices;
+        auto checkpoint=[&](const moco::uwp::kernel::M7Result& result) {
+            FILE* file=nullptr;if(_wfopen_s(&file,argv[5],L"wb") || !file) return;
+            const auto json=result.Json("host-component-validation","Windows.Desktop");std::fwrite(json.data(),1,json.size(),file);std::fclose(file);
+        };
+        const auto result=moco::uwp::kernel::RunM7Probe(devices,argv[2],argv[3],argv[4],checkpoint);
+        std::printf("%s",result.Json("host-component-validation","Windows.Desktop").c_str());
+        moco::uwp::diagnostics::Flush();return result.passed?0:1;
+    }
+    if(argc>1 && (std::wstring(argv[1])==L"desktop" || std::wstring(argv[1])==L"desktop-verify" || std::wstring(argv[1])==L"desktop-lifecycle")) {
+        const bool lifecycle=std::wstring(argv[1])==L"desktop-lifecycle";
+        if(argc==9) {
+            const bool persistence=std::wstring(argv[1])==L"desktop-verify";
+            const bool prepared=moco::uwp::PrepareAcceptanceDisk(argv[2],argv[8],persistence);
+            std::printf("ACCEPTANCE_DISK phase=%s; prepared=%u; preserved=%u\n",persistence?"persistence":"initial",unsigned(prepared),unsigned(persistence && prepared));
+            if(!prepared) return 3;
+            argc=8;
+        }
         if(!diagnosticLength) return DesktopProbe(argc,argv);
         moco::uwp::UserDevices external;moco::uwp::kernel::KernelBootResult completed;unsigned captures=0;
-        DesktopProbeOptions options;options.devices=&external;options.result=&completed;
-        options.capture=[&](const std::vector<std::uint32_t>& pixels) {++captures;moco::uwp::diagnostics::Emit("presentation","shared acceptance capture callback");return pixels.size()==1280*720;};
+        const auto fs=moco::uwp::ProbeNativeFs();
+        moco::uwp::diagnostics::Emit("cpuid","{"+moco::uwp::FsProbeMetadataJson(fs)+"}");
+        moco::uwp::diagnostics::Emit("tls",std::string("backend=")+moco::uwp::RuntimeTlsBackend());
+        DesktopProbeOptions options;options.devices=&external;options.result=&completed;options.lifecycleCycles=lifecycle?2:0;
+        options.capture=[&](const std::vector<std::uint32_t>& pixels) {
+            ++captures;const auto path=std::wstring(argv[6])+(lifecycle?L".gpu"+std::to_wstring(captures)+L".bmp":L".gpu.bmp");
+            return CaptureAcceptanceFrame(pixels,path.c_str());
+        };
         const auto status=DesktopProbe(argc,argv,options);moco::uwp::diagnostics::Flush();
+        std::printf("M8 backend=%s; software_tls=%llu\n",moco::uwp::RuntimeTlsBackend(),static_cast<unsigned long long>(completed.softwareTlsInstructions));
         const auto stats=moco::uwp::diagnostics::Snapshot();
+        if(lifecycle) {const auto state=external.lifecycle.State();std::printf("M9 boots=%llu; pauses=%llu; resumes=%llu; error=%lld\n",static_cast<unsigned long long>(state.boots),static_cast<unsigned long long>(state.pauses),static_cast<unsigned long long>(state.resumes),static_cast<long long>(state.error));}
         std::printf("M6 shared_controller=1; external_devices=1; captures=%u; log_records=%llu; log_callbacks=%llu; log_errors=%llu\n",captures,stats.records,stats.callbacks,stats.errors);
-        return status || captures!=1 || completed.status || stats.errors || !stats.callbacks?1:0;
+        return status || captures!=(lifecycle?3u:1u) || completed.status || stats.errors || !stats.callbacks?1:0;
     }
     if(argc>1 && (std::wstring(argv[1])==L"graphics" || std::wstring(argv[1])==L"graphics-shell")) {
         if(argc!=7) return 2;

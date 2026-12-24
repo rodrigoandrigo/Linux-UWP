@@ -142,7 +142,7 @@ MocoNativeLeave PROC
     pop rbx
     ret
 MocoNativeLeave ENDP
-; Called only after PF_RDWRFSGSBASE_AVAILABLE was confirmed by Windows.
+; Runtime callers require the guarded effective FS probe to pass.
 PUBLIC MocoNativeReadFsBase
 MocoNativeReadFsBase PROC
     rdfsbase rax
@@ -153,4 +153,102 @@ MocoNativeWriteFsBase PROC
     wrfsbase rcx
     ret
 MocoNativeWriteFsBase ENDP
+PUBLIC MocoNativeProbeFs
+MocoNativeProbeFs PROC
+    cmp edx, 1
+    je probe_fault
+    rdfsbase r10
+    mov [rcx], r10
+    mov qword ptr [rcx+40], 1
+    lea r11, [rcx+32]
+    wrfsbase r11
+    mov qword ptr [rcx+40], 2
+    cmp edx, 2
+    je probe_fault
+    rdfsbase rax
+    mov [rcx+8], rax
+    mov rax, fs:[0]
+    mov [rcx+16], rax
+    wrfsbase r10
+    rdfsbase rax
+    mov [rcx+24], rax
+    mov qword ptr [rcx+40], 3
+    ret
+probe_fault:
+    ud2
+    ret
+MocoNativeProbeFs ENDP
+PUBLIC MocoNativeProbeFsEnd
+MocoNativeProbeFsEnd LABEL BYTE
+; Scalar reference used only by component tests (no segment accesses).
+PUBLIC MocoSoftwareFsReference
+MocoSoftwareFsReference PROC
+    mov rax,rcx
+    cmp r9d,0
+    je fs_reference_0
+    cmp r9d,1
+    je fs_reference_1
+    cmp r9d,2
+    je fs_reference_2
+    cmp r9d,3
+    je fs_reference_3
+    cmp r9d,4
+    je fs_reference_4
+    cmp r9d,5
+    je fs_reference_5
+    cmp r9d,6
+    je fs_reference_6
+    cmp r9d,7
+    je fs_reference_7
+    ret
+fs_reference_0:
+    sub al,dl
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_1:
+    add al,dl
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_2:
+    sub ax,dx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_3:
+    add ax,dx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_4:
+    sub eax,edx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_5:
+    add eax,edx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_6:
+    sub rax,rdx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+fs_reference_7:
+    add rax,rdx
+    mov [r8],rax
+    pushfq
+    pop rax
+    ret
+MocoSoftwareFsReference ENDP
+
 END

@@ -23,6 +23,7 @@ struct KernelBootResult {
     std::uint64_t terminalResumes = 0;
     std::uint64_t terminalYields = 0;
     std::uint64_t terminalTlsRecoveries = 0;
+    std::uint64_t softwareTlsInstructions = 0;
     std::uint64_t vmSnapshotBytes=0, vmPeakSnapshotBytes=0;
     std::int64_t forkState = -38;
     std::uint64_t execTransitions = 0;

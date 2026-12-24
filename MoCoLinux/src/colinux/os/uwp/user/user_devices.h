@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 #include "user_mmu.h"
+#include "session_lifecycle.h"
 #include <deque>
 #include <mutex>
 #include <string>
@@ -18,6 +19,10 @@ class UserDevices final {
 public:
     static constexpr unsigned Width = 1280, Height = 720;
     UserDevices();
+    SessionLifecycle lifecycle;
+    void ResetInput();
+    std::uint64_t SuspendSession() {const auto token=lifecycle.Request();ResetInput();return token;}
+    void ResumeSession() {ResetInput();lifecycle.Resume();}
     std::int64_t ConsoleRead(UserAddressSpace& memory, std::uint64_t address, std::size_t count);
     std::int64_t ConsoleWrite(UserAddressSpace& memory, std::uint64_t address, std::size_t count);
     bool FeedConsole(const std::string& bytes);

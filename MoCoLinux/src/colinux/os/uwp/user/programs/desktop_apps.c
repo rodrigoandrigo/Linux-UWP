@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "wayland_app.h"
 #include "session_ipc.h"
+#include "session_lifecycle.h"
 #include "desktop_font.h"
 #include <sys/ioctl.h>
 #include <sys/stat.h>
@@ -110,7 +111,7 @@ int desktop_init(struct app *a)
     const char *home=getenv("HOME");if(!home || strlen(home)>=sizeof d->home) return -1;strcpy(d->home,home);snprintf(d->directory,sizeof d->directory,"%s/Documents",home);
     signal_app=a;signal(SIGTERM,stop);signal(SIGINT,stop);
     if(!d->mode) refresh(d);if(d->mode==2 && start_terminal(d)) { perror("terminal PTY");return -1; }
-    status(d,"Session ready");return 0;
+    lifecycle_register(2u<<d->mode);status(d,"Session ready");return 0;
 }
 static void rectangle(struct desktop *d,int x,int y,int w,int h,uint32_t color)
 {
@@ -174,7 +175,11 @@ void desktop_key(struct app *a,uint32_t code,uint32_t state)
         if(code==28) {bytes[0]='\n';n=1;}
         if(!control && n>0 && n<(int)sizeof bytes && ((unsigned char)bytes[0]>=32 || bytes[0]=='\n') && d->length+n<=TEXT_LIMIT) {memmove(d->text+d->cursor+n,d->text+d->cursor,d->length-d->cursor+1);memcpy(d->text+d->cursor,bytes,n);d->cursor+=n;d->length+=n;d->dirty_doc=1;}
     }
-    if(d->dirty_doc) status(d,"Modified - Ctrl+S saves; Ctrl+Q preserves recovery");
+    if(d->dirty_doc) {
+        status(d,"Modified - Ctrl+S saves; Ctrl+Q preserves recovery");
+        printf("editor: buffer bytes=%zu\n",d->length);
+        if(n==1 && (unsigned char)bytes[0]>=32) printf("editor: typed=%u bytes=%zu\n",(unsigned char)bytes[0],d->length);
+    }
     a->dirty=1;
 }
 void desktop_button(struct app *a,uint32_t button,uint32_t state)
@@ -202,6 +207,17 @@ void desktop_button(struct app *a,uint32_t button,uint32_t state)
 void desktop_idle(struct app *a)
 {
     struct desktop *d=a->desktop;
+    const unsigned role=2u<<d->mode;const long generation=lifecycle_checkpoint(role);
+    if(generation>0) {
+        int error=0;
+        if(d->mode==1 && d->dirty_doc) {
+            char path[600];snprintf(path,sizeof path,"%s/.local/state/moco/recovery.txt",d->home);
+            if(atomic_save(path,d->text,d->length)) error=errno?-errno:-EIO;
+            else printf("editor: lifecycle recovery bytes=%zu generation=%ld\n",d->length,generation);
+        }
+        lifecycle_ack(role,generation,error);
+    }
+    if(lifecycle_resumed(role)) a->dirty=1;
     if(d->mode==2 && d->master>=0) {
         char bytes[2048];ssize_t n;while((n=read(d->master,bytes,sizeof bytes-1))>0) {for(ssize_t i=0;i<n;++i) terminal_byte(d,(unsigned char)bytes[i]);bytes[n]=0;printf("terminal: PTY %s\n",bytes);a->dirty=1;}
         int result=waitpid(d->shell,NULL,WNOHANG);if(result==d->shell) {d->shell=0;a->running=0;}
