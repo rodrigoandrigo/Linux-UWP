@@ -11,7 +11,27 @@
 #include <vector>
 extern "C" int64_t lkl_syscall(int64_t, int64_t*);
 namespace moco { namespace uwp { namespace kernel {
-namespace { std::size_t backendCount=0; }
+namespace {
+std::size_t backendCount=0;
+std::int64_t MappingCall(std::int64_t number,std::int64_t a=0,std::int64_t b=0,std::int64_t c=0,std::int64_t d=0,std::int64_t e=0) {
+    std::int64_t args[]={a,b,c,d,e,0}; return lkl_syscall(number,args);
+}
+class LklMappedFile final : public UserMappedFile {
+    std::int64_t fd_;
+public:
+    explicit LklMappedFile(std::int64_t fd):fd_(fd) {}
+    ~LklMappedFile() override { MappingCall(57,fd_); }
+    std::int64_t Size(std::uint64_t& size) override {
+        Statx data{}; const char empty[]="";
+        const auto error=MappingCall(291,fd_,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&data));
+        if(!error) size=data.size;
+        return error;
+    }
+    std::int64_t Read(std::uint64_t offset,void* data,std::size_t bytes) override { return MappingCall(67,fd_,reinterpret_cast<std::int64_t>(data),bytes,offset); }
+    std::int64_t Write(std::uint64_t offset,const void* data,std::size_t bytes) override { return MappingCall(68,fd_,reinterpret_cast<std::int64_t>(data),bytes,offset); }
+    std::int64_t Flush() override { return MappingCall(82,fd_); }
+};
+}
 KernelSyscalls::FsContext::~FsContext() {
     if (directory>=0) { std::int64_t args[]={directory,0,0,0,0,0}; lkl_syscall(57,args); }
 }
@@ -237,7 +257,7 @@ std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, 
 {
     error = -22;
     if (!pid || pid > 0x7fffffffu || pid == process_.pid || pending_) return nullptr;
-    if (flags&~0x600ULL) { error=-95; return nullptr; }
+    if (flags&~0x10600ULL) { error=-95; return nullptr; }
     if (fs_->directory < 0) { error = fs_->directory; return nullptr; }
     try {
         auto child = std::make_unique<KernelSyscalls>(devices_);
@@ -259,6 +279,17 @@ std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, 
         child->process_.pid = pid;
         child->process_.sessionLeader=false; child->process_.execed=false;
         child->process_.pending = child->process_.clearTid = 0;
+        if (flags&0x10000) {
+            if (!process_.sharedActions) process_.sharedActions=std::make_shared<std::array<NativeProcessState::Action,64>>(process_.Actions());
+            child->process_.sharedActions=process_.sharedActions;
+            if (!process_.groupPending) process_.groupPending=std::make_shared<std::uint64_t>(0);
+            child->process_.groupPending=process_.groupPending;
+            child->process_.tgid=process_.ProcessId();
+            child->process_.parentPid=process_.parentPid;
+        } else {
+            child->process_.membarrierRegistered=std::make_shared<bool>(false);
+            child->process_.actions=process_.Actions(); child->process_.sharedActions.reset(); child->process_.groupPending.reset(); child->process_.tgid=0;
+        }
         error = 0; return child;
     } catch (const std::bad_alloc&) { error = -12; return nullptr; }
 }
@@ -272,9 +303,29 @@ void KernelSyscalls::PumpInput()
                 static_cast<int64_t>((ticks % 10000000) / 10), type, code, value});
         };
         if (input.kind == HostInput::Kind::Key) {
-            if (input.code == 27 || input.code == 13) push(1, input.code == 27 ? 1 : 28, input.pressed ? 1 : 0);
+            // UWP VirtualKey -> Linux input-event keycode. US physical layout.
+            static const std::uint16_t letters[]={30,48,46,32,18,33,34,35,23,36,37,38,50,49,24,25,16,19,31,20,22,47,17,45,21,44};
+            unsigned key=0;
+            if(input.code>='A' && input.code<='Z') key=letters[input.code-'A'];
+            else if(input.code>='1' && input.code<='9') key=input.code-'1'+2;
+            else if(input.code>=112 && input.code<=121) key=input.code-112+59;
+            else switch(input.code) {
+            case 48:key=11;break; case 8:key=14;break; case 9:key=15;break; case 13:key=28;break;
+            case 16: case 160:key=42;break; case 161:key=54;break; case 17:case 162:key=29;break; case 163:key=97;break;
+            case 18:case 164:key=56;break; case 165:key=100;break; case 20:key=58;break; case 27:key=1;break; case 32:key=57;break;
+            case 33:key=104;break; case 34:key=109;break; case 35:key=107;break; case 36:key=102;break;
+            case 37:key=105;break; case 38:key=103;break; case 39:key=106;break; case 40:key=108;break;
+            case 45:key=110;break; case 46:key=111;break; case 91:key=125;break; case 92:key=126;break;
+            case 122:key=87;break; case 123:key=88;break; case 186:key=39;break; case 187:key=13;break;
+            case 188:key=51;break; case 189:key=12;break; case 190:key=52;break; case 191:key=53;break;
+            case 192:key=41;break; case 219:key=26;break; case 220:key=43;break; case 221:key=27;break; case 222:key=40;break;
+            }
+            if(key) push(1,static_cast<std::uint16_t>(key),input.pressed?1:0);
+        } else if(input.kind==HostInput::Kind::FocusLost) {
+            push(0,3,0); // SYN_DROPPED: frontend releases every pressed key/button.
         } else {
-            push(3, 0, input.x); push(3, 1, input.y);
+            if(input.kind!=HostInput::Kind::Wheel) { push(3, 0, input.x); push(3, 1, input.y); }
+            if(input.kind==HostInput::Kind::Wheel) push(2,8,static_cast<std::int32_t>(input.code));
             if (input.kind == HostInput::Kind::PointerButton) {
                 const auto code = input.code == 3 || input.code == 4 ? 273 :
                     (input.code == 5 || input.code == 6 ? 274 : 272);
@@ -400,6 +451,19 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
 }
 bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memory, std::int64_t& result)
 {
+    result=memory.FlushFileMappings();
+    if(result) return true;
+    if(frame.rax==102 || frame.rax==104 || frame.rax==107 || frame.rax==108) {
+        const auto query=frame.rax==102?174:frame.rax==107?175:frame.rax==104?176:177;
+        result=Call(query);return true; // Read the same credentials as Unix SO_PEERCRED.
+    }
+    // Only VFS mutations reload file data; descriptor identity/position is unchanged.
+    const bool mutating=frame.rax==1 || frame.rax==18 || frame.rax==20 || frame.rax==76 || frame.rax==77 || frame.rax==85 ||
+        (frame.rax==257 && (frame.rdx&0x200)) || (frame.rax==2 && (frame.rsi&0x200));
+    struct MappingRefresh {
+        UserAddressSpace& memory; std::int64_t& result; bool refresh;
+        ~MappingRefresh() { if(refresh && result>=0) { const auto e=memory.RefreshFileMappings(); if(e) result=e; } }
+    } mappingRefresh{memory,result,mutating};
     activeSyscall_=frame.rax;
     struct PinScope { KernelSyscalls& owner; ~PinScope() { if (!owner.ioPending_) owner.ReleaseIoPin(); } } pinScope{*this};
     const bool polling=frame.rax==7 || frame.rax==271 || frame.rax==232 || frame.rax==281 || frame.rax==441;
@@ -416,6 +480,52 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     if (result) return true;
     const auto previousMask=ContextCall(166,fs_->mask);
     if (previousMask<0) { result=previousMask; return true; }
+    if(frame.rax==9 && !(frame.r10&0x20)) {
+        constexpr std::uint64_t noReplace=0x100000;
+        const auto flags=frame.r10&~noReplace;
+        if(flags!=1 && flags!=2) { result=-95; return true; }
+        if(frame.rdx&~7ULL || !frame.rsi || frame.r9%4096 || static_cast<std::int64_t>(frame.r9)<0) { result=-22; return true; }
+        if(frame.rdx&4) { result=-95; return true; }
+        const auto slot=static_cast<std::int32_t>(frame.r8);
+        if(slot<0 || slot>=64 || files_->descriptors[slot]==-1) { result=-9; return true; }
+        const auto fd=files_->descriptors[slot]; if(fd<0) { result=-19; return true; }
+        const auto openFlags=Call(25,fd,3);
+        if(openFlags<0) { result=openFlags; return true; }
+        if(openFlags&0x200000) { result=-9; return true; }
+        if((openFlags&3)==1 || (flags==1 && (frame.rdx&2) && (openFlags&3)!=2)) { result=-13; return true; }
+        Statx data{}; const char empty[]=""; unsigned char probe=0;
+        result=Call(291,fd,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&data));
+        if(result) return true;
+        if((data.mode&0170000)!=0100000 || Call(67,fd,reinterpret_cast<std::int64_t>(&probe),0,0)<0) { result=-19; return true; }
+        const auto anchor=ContextCall(-0x4d4f4350LL,fd);
+        if(anchor<0) { result=anchor; return true; }
+        std::shared_ptr<LklMappedFile> file;
+        try { file=std::make_shared<LklMappedFile>(anchor); }
+        catch(...) { Call(57,anchor); throw; }
+        file->device=DeviceNumber(data.filesystemMajor,data.filesystemMinor); file->inode=data.inode; file->writable=(openFlags&3)==2;
+        result=memory.MapFile(frame.rdi,frame.rsi,static_cast<unsigned>(frame.rdx),flags==1,frame.r9,file,flags==2 || file->writable,(frame.r10&noReplace)!=0);
+        return true;
+    }
+    if(frame.rax==319) {
+        if(frame.rsi&~3ULL) { result=-22; return true; }
+        std::string name;
+        for(std::size_t i=0;i<=249;++i) {
+            char c=0;
+            if(frame.rdi>UINT64_MAX-i || !memory.CopyIn(&c,frame.rdi+i,1)) { result=-14; return true; }
+            if(!c) {
+                std::size_t slot=0; while(slot<64 && files_->descriptors[slot]!=-1) ++slot;
+                if(slot==64) { result=-24; return true; }
+                auto identity=std::make_shared<DescriptorIdentity>();
+                identity->memfd=true; identity->seals=(frame.rsi&2)?0u:1u;
+                const auto fd=Call(279,reinterpret_cast<std::int64_t>(name.c_str()),frame.rsi&1);
+                if(fd<0) { result=fd; return true; }
+                files_->descriptors[slot]=fd; files_->identities[slot]=std::move(identity); files_->offsets[slot].reset(); files_->epolls[slot].reset();
+                files_->closeOnExec[slot]=(frame.rsi&1)!=0; result=slot; return true;
+            }
+            name.push_back(c);
+        }
+        result=-36; return true;
+    }
     if (frame.rax==95) {
         const auto mask=static_cast<std::uint32_t>(frame.rdi)&0777;
         result=Call(166,mask);
@@ -432,6 +542,25 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         }
         return -36;
     };
+    if(frame.rax==MapProfiledModuleCall) {
+        try {
+            std::string path; result=pathAt(frame.rdi,path); if(result) return true;
+            const auto slot=static_cast<std::int32_t>(frame.rdx);
+            if(slot<0 || slot>=64 || files_->descriptors[slot]<0) { result=-9; return true; }
+            ModuleMapInfo info{};
+            if(!memory.CopyIn(&info,frame.rsi,sizeof(info)) || !memory.CopyOut(frame.rsi,&info,sizeof(info))) { result=-14; return true; }
+            ExecImage image; result=LoadMappedModule(path,files_->descriptors[slot],image); if(result) return true;
+            ModuleLayout module; result=InspectProfiledModule(image,module); if(result) return true;
+            // A private native copy still pins the VFS inode like a file mmap.
+            // Otherwise unlink/recreate can recycle musl's cached dev/inode key.
+            const auto anchor=Call(23,files_->descriptors[slot]); if(anchor<0) { result=anchor; return true; }
+            try { module.fileAnchor=std::make_shared<LklMappedFile>(anchor); }
+            catch(...) { Call(57,anchor); throw; }
+            result=memory.MapExecutableModule(module,info);
+            if(!result && !memory.CopyOut(frame.rsi,&info,sizeof(info))) { memory.Unmap(info.map,info.length); result=-14; }
+            return true;
+        } catch(const std::bad_alloc&) { result=-12; return true; }
+    }
     auto directory = [&](std::uint64_t fd, const std::string& path, std::int64_t& actual) {
         const auto slot = static_cast<int32_t>(fd);
         if ((!path.empty() && path[0] == '/') || slot == -100) { actual = -100; return true; }
@@ -446,6 +575,26 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         if (!memory.CopyIn(&value,frame.rdx,4) || (frame.rsi==0x541b && !memory.CopyOut(frame.rdx,&value,4))) { result=-14; return true; }
         result=Call(29,files_->descriptors[slot],frame.rsi,pointer(&value));
         if (!result && frame.rsi==0x541b && !memory.CopyOut(frame.rdx,&value,4)) result=-14;
+        return true;
+    }
+    if(frame.rax==73) { // flock; blocking acquisition must use cooperative retry.
+        const auto slot=static_cast<std::int32_t>(frame.rdi);
+        if(slot<0 || slot>=64 || files_->descriptors[slot]<0) { result=-9; return true; }
+        const auto operation=static_cast<std::uint32_t>(frame.rsi);
+        if(operation!=8 && !(operation&4)) { result=-95; return true; }
+        result=Call(32,files_->descriptors[slot],operation); return true;
+    }
+    if (frame.rax==16 && frame.rsi==0x4d430001u) { // Atomic compositor frame.
+        const auto slot=static_cast<std::int32_t>(frame.rdi);
+        if(slot<0 || slot>=64 || files_->descriptors[slot]!=-2) { result=-9; return true; }
+        struct Frame { std::uint32_t version,width,height,reserved; std::uint64_t pixels,pitch; } value{};
+        if(!memory.CopyIn(&value,frame.rdx,sizeof(value))) { result=-14; return true; }
+        if(value.version!=1 || value.reserved || value.width!=UserDevices::Width || value.height!=UserDevices::Height || value.pitch!=UserDevices::Width*4) { result=-22; return true; }
+        try {
+            std::vector<std::uint32_t> pixels(UserDevices::Width*UserDevices::Height);
+            if(!memory.CopyIn(pixels.data(),value.pixels,pixels.size()*4)) { result=-14; return true; }
+            result=devices_ && devices_->WritePixels(0,0,value.width,value.height,pixels.data(),pixels.size()*4,value.pitch)?0:-5;
+        } catch(const std::bad_alloc&) { result=-12; }
         return true;
     }
     if (frame.rax==16) { // Fixed-layout Linux tty/PTMX requests only.
@@ -495,6 +644,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         return true;
     }
     if (frame.rax==41 || frame.rax==53) { // socket/socketpair: real Linux AF_UNIX
+        Call(-0x4d4f4351LL,-1,process_.ProcessId());
         if (static_cast<std::int32_t>(frame.rdi)!=1) { result=-97; return true; }
         const unsigned needed=frame.rax==53 ? 2 : 1;
         std::array<std::int32_t,2> slots{-1,-1}, actual{-1,-1}; unsigned found=0;
@@ -520,11 +670,12 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         const auto slot=static_cast<std::int32_t>(frame.rdi);
         if (slot<0 || slot>=64 || IoDescriptor(slot)==-1) { result=-9; return true; }
         const auto fd=IoDescriptor(slot); if (fd<0) { result=-88; return true; }
-        if (frame.rax==50 || frame.rax==48) { result=Call(frame.rax==50 ? 201 : 210,fd,static_cast<std::int32_t>(frame.rsi)); return true; }
+        if (frame.rax==50 || frame.rax==48) { if(frame.rax==50) Call(-0x4d4f4351LL,-1,process_.ProcessId()); result=Call(frame.rax==50 ? 201 : 210,fd,static_cast<std::int32_t>(frame.rsi)); return true; }
         if (frame.rax==42 || frame.rax==49) {
             if (frame.rdx>128) { result=-22; return true; }
             std::array<unsigned char,128> address{};
             if (frame.rdx && !memory.CopyIn(address.data(),frame.rsi,static_cast<std::size_t>(frame.rdx))) { result=-14; return true; }
+            if(frame.rax==42) Call(-0x4d4f4351LL,-1,process_.ProcessId());
             result=frame.rax==42 ? IoCall(203,fd,pointer(address.data()),frame.rdx,slot,4) : Call(200,fd,pointer(address.data()),frame.rdx);
             return true;
         }
@@ -532,13 +683,13 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             const auto option=static_cast<std::int32_t>(frame.rdx);
             const bool scalar=option==2 || option==3 || option==4 || option==7 || option==8 || option==9 || option==12 ||
                 option==15 || option==18 || option==19 || option==20 || option==21 || option==30 || option==32 || option==33 ||
-                option==38 || option==39 || option==66 || option==67;
+                option==38 || option==39 || option==66 || option==67 || (frame.rax==55 && option==17);
             // Other options can contain nested pointers or return/install kernel
             // descriptors (e.g. SO_PEERPIDFD), requiring separate ABI translation.
             if (static_cast<std::int32_t>(frame.rsi)!=1 || !scalar) { result=-95; return true; }
             if (static_cast<std::int32_t>(frame.rsi)==1 &&
-                ((frame.rax==54 && (frame.rdx==18 || frame.rdx==20 || frame.rdx==21 || frame.rdx==66 || frame.rdx==67)) || frame.rdx==16 || frame.rdx==17)) {
-                result=-95; return true; // low-water/timeouts and native peer credentials need scheduler/process translation
+                ((frame.rax==54 && (frame.rdx==18 || frame.rdx==20 || frame.rdx==21 || frame.rdx==66 || frame.rdx==67)) || frame.rdx==16)) {
+                result=-95; return true; // low-water/timeouts and explicit SCM credentials need separate scheduling/translation
             }
             std::uint32_t length=static_cast<std::uint32_t>(frame.r8);
             if (frame.rax==55 && !memory.CopyIn(&length,frame.r8,4)) { result=-14; return true; }
@@ -548,6 +699,11 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             if (frame.rax==55 && (!memory.CopyOut(frame.r8,&length,4) || (length && !memory.CopyOut(frame.r10,value.data(),length)))) { result=-14; return true; }
             const auto capacity=length;
             result=Call(frame.rax==54 ? 208 : 209,fd,static_cast<std::int32_t>(frame.rsi),static_cast<std::int32_t>(frame.rdx),pointer(value.data()),frame.rax==54 ? length : pointer(&length));
+            if(!result && frame.rax==55 && option==17) {
+                const auto nativePid=Call(-0x4d4f4351LL,fd);
+                if(nativePid<0) { result=nativePid; return true; }
+                if(nativePid>0 && capacity) { const auto pid=static_cast<std::int32_t>(nativePid); std::memcpy(value.data(),&pid,(std::min)(capacity,4u)); }
+            }
             if (!result && frame.rax==55 && (!memory.CopyOut(frame.r8,&length,4) ||
                 (length && !memory.CopyOut(frame.r10,value.data(),(std::min)(length,capacity))))) result=-14;
             return true;
@@ -795,11 +951,38 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             pointer(path.c_str()), static_cast<uint32_t>(frame.rax == 21 ? frame.rsi : frame.rdx), frame.rax == 439 ? frame.r10 : 0);
         return true;
     }
+    if(frame.rax==76) {
+        std::string path; result=pathAt(frame.rdi,path);
+        if(!result) result=Call(45,reinterpret_cast<std::int64_t>(path.c_str()),frame.rsi);
+        return true;
+    }
+    if(frame.rax==17 || frame.rax==18) {
+        const auto slot=static_cast<std::int32_t>(frame.rdi);
+        if(slot<0 || slot>=64 || files_->descriptors[slot]==-1) { result=-9; return true; }
+        if(files_->descriptors[slot]<0) { result=-29; return true; }
+        if(static_cast<std::int64_t>(frame.r10)<0) { result=-22; return true; }
+        const auto size=static_cast<std::size_t>((std::min)(frame.rdx,std::uint64_t(65536)));
+        std::vector<unsigned char> data(size);
+        if(size && (!memory.CopyIn(data.data(),frame.rsi,size) || (frame.rax==17 && !memory.CopyOut(frame.rsi,data.data(),size)))) { result=-14; return true; }
+        result=Call(frame.rax==17 ? 67 : 68,files_->descriptors[slot],reinterpret_cast<std::int64_t>(data.data()),size,frame.r10);
+        if(result>static_cast<std::int64_t>(size)) result=-5;
+        else if(frame.rax==17 && result>0 && !memory.CopyOut(frame.rsi,data.data(),static_cast<std::size_t>(result))) result=-14;
+        return true;
+    }
     if (frame.rax == 77 || frame.rax == 91) { // ftruncate/fchmod
         const auto slot = static_cast<int32_t>(frame.rdi);
         if (slot < 0 || slot >= static_cast<int32_t>(files_->descriptors.size()) || files_->descriptors[slot] == -1) result = -9;
         else if (files_->descriptors[slot] < 0) result = -95;
-        else result = Call(frame.rax == 77 ? 46 : 52, files_->descriptors[slot], frame.rax == 77 ? frame.rsi : static_cast<uint32_t>(frame.rsi));
+        else {
+            const auto identity=files_->identities[slot];
+            if(frame.rax==77 && identity && identity->memfd && (identity->seals&2)) {
+                Statx data{}; const char empty[]="";
+                result=Call(291,files_->descriptors[slot],reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&data));
+                if(result) return true;
+                if(frame.rsi<data.size) { result=-1; return true; }
+            }
+            result = Call(frame.rax == 77 ? 46 : 52, files_->descriptors[slot], frame.rax == 77 ? frame.rsi : static_cast<uint32_t>(frame.rsi));
+        }
         return true;
     }
     if (frame.rax == 2 || frame.rax == 85) { // open/creat -> checked openat path
@@ -966,6 +1149,8 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         auto image = std::make_unique<ExecImage>();
         result = LoadExecImage(path, *image);
         if (result) return true;
+        arguments.auxEntry=image->auxEntry; arguments.auxPhdr=image->auxPhdr; arguments.auxPhnum=image->auxPhnum;
+        arguments.auxBase=image->auxBase; arguments.execPath=image->arguments.execPath;
         image->arguments = std::move(arguments);
         pending_ = std::move(image);
         return true;
@@ -1070,6 +1255,14 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         const auto fd = files_->descriptors[source];
         const auto command = static_cast<int32_t>(frame.rsi);
         if (frame.rax == 72 && command != 0 && command != 1030) {
+            const auto identity=files_->identities[source];
+            if((command==1033 || command==1034) && fd>=0 && identity && identity->memfd) {
+                if(command==1034) result=identity->seals;
+                else if(identity->seals&1) result=-1;
+                else if(frame.rdx&~3ULL) result=-95; // Only SEAL_SEAL/SHRINK are guaranteed by the NOMMU frontend.
+                else { identity->seals|=static_cast<std::uint32_t>(frame.rdx); result=0; }
+                return true;
+            }
             if (command == 1) result = files_->closeOnExec[source] ? 1 : 0;
             else if (command == 2) { files_->closeOnExec[source] = (frame.rdx & 1) != 0; result = 0; }
             else if ((command == 3 || command == 4) && fd >= 0) result = Call(25, fd, command, frame.rdx);
@@ -1120,11 +1313,11 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
                     files_->closeOnExec[slot] = (frame.rdx & 0x80000) != 0;
                     files_->identities[slot]=std::make_shared<DescriptorIdentity>(); files_->epolls[slot].reset();
                     if (devices_ && path == "/dev/input/event0") {
-                        if ((frame.rdx & ~0x80000ULL) != 0 && (frame.rdx & ~0x80000ULL) != 0x800) { result = -95; return true; }
+                        if ((frame.rdx & ~0x88000ULL) != 0 && (frame.rdx & ~0x88000ULL) != 0x800) { result = -95; return true; }
                         files_->descriptors[slot] = -3; result = static_cast<int64_t>(slot); return true;
                     }
                     if (devices_ && path == "/dev/fb0") {
-                        if ((frame.rdx & ~0x80000ULL) != 1) { result = -95; return true; }
+                        if ((frame.rdx & ~0x88000ULL) != 1) { result = -95; return true; }
                         files_->offsets[slot] = std::make_shared<std::size_t>(0); files_->descriptors[slot] = -2;
                         result = static_cast<int64_t>(slot); return true;
                     }

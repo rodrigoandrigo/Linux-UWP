@@ -67,10 +67,26 @@ std::int64_t Write(const std::string& path, const void* bytes, std::size_t size,
 }
 }
 static std::int64_t DecodeExecProfile(ExecImage image, const std::vector<unsigned char>& profile, ExecImage& output);
-std::int64_t LoadExecImage(const std::string& path, ExecImage& output) {
+std::int64_t LoadMappedModule(const std::string& path,std::int64_t fd,ExecImage& output) {
+    if(path.empty() || path.size()>4080) return -36;
+    const auto position=Call(62,fd,0,1); if(position<0) return position;
+    const auto size=Call(62,fd,0,2); const auto restored=Call(62,fd,position,0);
+    if(restored<0) return restored;
+    if(size<=0 || size>16*1024*1024) return -8;
+    ExecImage image; image.bytes.resize(static_cast<std::size_t>(size));
+    for(std::size_t done=0;done<image.bytes.size();) {
+        const auto n=Call(67,fd,Pointer(image.bytes.data()+done),(std::min)(std::size_t(65536),image.bytes.size()-done),done);
+        if(n<=0 || static_cast<std::uint64_t>(n)>image.bytes.size()-done) return n<0?n:-5;
+        done+=static_cast<std::size_t>(n);
+    }
+    std::vector<unsigned char> profile; auto result=Read(path+".moco",64+128*8,profile);
+    if(result) return result==-2?-8:result;
+    return DecodeExecProfile(std::move(image),profile,output);
+}
+static std::int64_t ReadExecModule(const std::string& path, ExecImage& output,bool executable=true) {
     if (path.empty()) return -2;
     if (path.size() > 4080) return -36;
-    auto result = Call(48, -100, Pointer(path.c_str()), 1); // executable access
+    auto result = Call(48, -100, Pointer(path.c_str()), executable?1:4);
     if (result) return result;
     ExecImage image;
     result = Read(path, 16 * 1024 * 1024, image.bytes);
@@ -80,19 +96,59 @@ std::int64_t LoadExecImage(const std::string& path, ExecImage& output) {
     if (result) return result == -2 ? -8 : result;
     return DecodeExecProfile(std::move(image), profile, output);
 }
+std::int64_t LoadExecImage(const std::string& path, ExecImage& output) {
+    try {
+        std::string resolved=path;
+        if(!path.empty() && path[0]!='/') {
+            char cwd[4096]{}; const auto error=Call(17,Pointer(cwd),sizeof(cwd)); if(error<0) return error;
+            if(!std::memchr(cwd,0,sizeof(cwd))) return -36;
+            resolved=std::string(cwd)+"/"+path;
+        }
+        ExecImage image; auto result=ReadExecModule(resolved,image); if(result) return result;
+        ProfiledElf linked;
+        std::uint64_t phoff; std::uint16_t phnum; bool musl=false;
+        std::memcpy(&phoff,image.bytes.data()+32,8); std::memcpy(&phnum,image.bytes.data()+56,2);
+        for(unsigned i=0;i<phnum;++i) {
+            std::uint32_t kind; std::memcpy(&kind,image.bytes.data()+phoff+i*56,4);
+            if(kind==3) { std::uint64_t offset; std::memcpy(&offset,image.bytes.data()+phoff+i*56+8,8); musl=std::string(reinterpret_cast<const char*>(image.bytes.data()+offset))==MuslInterpreter; }
+        }
+        if(resolved==MuslInterpreter) result=PrepareMuslImage(image,ProfiledElf{},linked);
+        else if(musl) {
+            ExecImage interpreter; result=ReadExecModule(MuslInterpreter,interpreter,false); if(result) return result;
+            result=PrepareMuslImage(image,interpreter,linked);
+        } else result=LinkProfiledModules(image,resolved,[](const std::string& module,ProfiledElf& target) {
+            ExecImage loaded; const auto error=ReadExecModule(module,loaded,false);
+            if(!error) target=std::move(static_cast<ProfiledElf&>(loaded)); return error;
+        },linked);
+        if(result) return result;
+        static_cast<ProfiledElf&>(image)=std::move(linked);
+        image.arguments.auxEntry=image.auxEntry; image.arguments.auxPhdr=image.auxPhdr; image.arguments.auxPhnum=image.auxPhnum;
+        image.arguments.auxBase=image.auxBase; image.arguments.execPath=resolved;
+        output=std::move(image); return 0;
+    } catch(const std::bad_alloc&) { return -12; }
+}
 static std::int64_t DecodeExecProfile(ExecImage image, const std::vector<unsigned char>& profile, ExecImage& output) {
     if (image.bytes.empty() || image.bytes.size() > 16 * 1024 * 1024 || profile.size() < sizeof(Profile)) return -8;
     Profile header;
     std::memcpy(&header, profile.data(), sizeof(header));
     unsigned char digest[32];
-    if (std::memcmp(header.magic, "MOCOELF1", 8) || header.reserved || !header.count || header.count > 128 ||
+    if (std::memcmp(header.magic, "MOCOELF1", 8) || header.reserved || header.count > 128 ||
         header.imageBytes != image.bytes.size() || profile.size() != sizeof(header) + header.count * 8) return -8;
     if (!Digest(image.bytes.data(), image.bytes.size(), digest)) return -5;
     if (std::memcmp(digest, header.digest, sizeof(digest))) return -8;
     image.sites.resize(static_cast<std::size_t>(header.count));
-    std::memcpy(image.sites.data(), profile.data()+sizeof(header), image.sites.size()*8);
+    if(!image.sites.empty()) std::memcpy(image.sites.data(), profile.data()+sizeof(header), image.sites.size()*8);
     std::sort(image.sites.begin(), image.sites.end());
     if (std::adjacent_find(image.sites.begin(), image.sites.end()) != image.sites.end()) return -8;
+    auto validated=ValidateProfiledModule(image,true);
+    if(validated) return validated;
+    std::uint16_t type; std::memcpy(&type,image.bytes.data()+16,2);
+    // Dynamic modules are staged only after the whole dependency graph links.
+    bool dynamic=type==3;
+    std::uint64_t phoff; std::uint16_t phnum;
+    std::memcpy(&phoff,image.bytes.data()+32,8); std::memcpy(&phnum,image.bytes.data()+56,2);
+    for(unsigned i=0;i<phnum;++i) { std::uint32_t kind; std::memcpy(&kind,image.bytes.data()+phoff+i*56,4); dynamic=dynamic || kind==2; }
+    if(dynamic) { output=std::move(image); return 0; }
     StagedElf staged;
     auto result = StageElf(image.bytes.data(), image.bytes.size(), staged);
     if (result) return result;
@@ -114,14 +170,14 @@ static std::int64_t DecodeExecProfile(ExecImage image, const std::vector<unsigne
     return 0;
 }
 std::int64_t InstallExecImage(const char* path, const void* bytes, std::size_t size, const std::uint64_t* sites, std::size_t count) {
-    if (!bytes || !size || size > 16 * 1024 * 1024 || !sites || !count || count > 128) return -22;
+    if (!bytes || !size || size > 16 * 1024 * 1024 || (!sites && count) || count > 128) return -22;
     Profile header{};
     std::memcpy(header.magic, "MOCOELF1", 8);
     header.imageBytes = size; header.count = count;
     if (!Digest(bytes, size, header.digest)) return -5;
     std::vector<unsigned char> profile(sizeof(header) + count*8);
     std::memcpy(profile.data(), &header, sizeof(header));
-    std::memcpy(profile.data()+sizeof(header), sites, count*8);
+    if(count) std::memcpy(profile.data()+sizeof(header), sites, count*8);
     auto result = Write(path, bytes, size, 0755);
     if (!result) result = Write(std::string(path)+".moco", profile.data(), profile.size(), 0644);
     return result;
@@ -151,6 +207,24 @@ std::int64_t LoadHostExecPackage(const wchar_t* elfPath, const wchar_t* profileP
         if (!result) result = read(profilePath, 64 + 128 * 8, profile);
         return result ? result : DecodeExecProfile(std::move(image), profile, output);
     } catch (const std::bad_alloc&) { return -12; }
+}
+std::int64_t LoadHostGraphicsBundle(const wchar_t* directory, GraphicsBundle& output) {
+    if(!directory) return -14;
+    const char* paths[]={"/bin/moco-wayland","/bin/moco-wayland-client","/bin/moco-desktop-app","/bin/moco-sessiond","/lib/libweston-10.so.0",
+        "/lib/libweston-desktop-10.so.0","/lib/libwayland-server.so.0","/lib/libwayland-client.so.0",
+        "/lib/libpixman-1.so.0","/lib/libxkbcommon.so.0","/lib/libdrm.so.2","/lib/libffi.so.8",
+        "/lib/libweston-10/headless-backend.so"};
+    try {
+        GraphicsBundle bundle;
+        for(const auto path:paths) {
+            const std::string destination(path),leaf=destination.substr(destination.find_last_of('/')+1);
+            std::wstring file(directory); file+=L"\\"; file.append(leaf.begin(),leaf.end());
+            ExecImage image; const auto status=LoadHostExecPackage(file.c_str(),(file+L".moco").c_str(),image);
+            if(status) return status;
+            bundle.emplace_back(destination,std::move(image));
+        }
+        output=std::move(bundle); return 0;
+    } catch(const std::bad_alloc&) { return -12; }
 }
 std::int64_t InstallVfsProgram(const std::string& name, const ExecImage& image) {
     if (name.empty() || name.size() > 32) return -22;

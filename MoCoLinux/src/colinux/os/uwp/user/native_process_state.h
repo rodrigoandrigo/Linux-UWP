@@ -2,6 +2,8 @@
 #pragma once
 #include "user_syscalls.h"
 #include <array>
+#include <memory>
+#include <atomic>
 namespace moco { namespace uwp {
 // Cooperative process identity/signal state, retained across exec.
 // It is not a Windows PID or an LKL host-task signal table.
@@ -9,22 +11,43 @@ struct NativeProcessState {
     struct Action { std::uint64_t handler = 0, flags = 0, restorer = 0, mask = 0; };
     static_assert(sizeof(Action) == 32, "Linux x86-64 kernel sigaction ABI");
     std::array<Action, 64> actions{};
+    std::shared_ptr<std::array<Action,64>> sharedActions;
+    std::shared_ptr<std::uint64_t> groupPending;
+    auto& Actions() { return sharedActions ? *sharedActions : actions; }
+    const auto& Actions() const { return sharedActions ? *sharedActions : actions; }
+    std::uint32_t tgid=0;
+    std::uint32_t ProcessId() const { return tgid ? tgid : pid; }
+    std::uint64_t AllPending() const { return pending | (groupPending ? *groupPending : 0); }
+    void ConsumeSignal(std::uint64_t bit) { if(pending&bit) pending&=~bit; else if(groupPending) *groupPending&=~bit; }
     std::uint64_t mask = 0, pending = 0, clearTid = 0;
     std::uint32_t pid = 1000;
     std::uint32_t parentPid = 0, groupId=1000, sessionId=1000;
     bool sessionLeader=true, execed=false;
+    std::shared_ptr<bool> membarrierRegistered=std::make_shared<bool>(false);
     static std::uint64_t Bit(unsigned signal) { return std::uint64_t(1) << (signal - 1); }
     static std::uint64_t Blockable(std::uint64_t value) { return value & ~Bit(9) & ~Bit(19); }
     static bool IgnoredDefault(unsigned signal) { return signal == 17 || signal == 23 || signal == 28; }
     void OnExec() {
+        *membarrierRegistered=false;
         execed=true;
-        for (auto& action : actions) if (action.handler != 1) action = {};
+        for (auto& action : Actions()) if (action.handler != 1) action = {};
         clearTid = 0;
     }
     bool Invoke(const X64SyscallFrame& frame, UserAddressSpace& memory, std::int64_t& result) {
+        if(frame.rax==324) {
+            result=-22;
+            if(frame.rsi) return true;
+            if(frame.rdi==0) result=24;
+            else if(frame.rdi==16) { *membarrierRegistered=true; result=0; }
+            else if(frame.rdi==8) {
+                if(!*membarrierRegistered) result=-1;
+                else { std::atomic_thread_fence(std::memory_order_seq_cst); result=0; }
+            }
+            return true;
+        }
         if (frame.rax == 39 || frame.rax == 186 || frame.rax == 218 || frame.rax == 110) {
             if (frame.rax == 218) clearTid = frame.rdi;
-            result = frame.rax == 110 ? parentPid : pid; return true;
+            result = frame.rax == 110 ? parentPid : frame.rax == 39 ? ProcessId() : pid; return true;
         }
         if (frame.rax == 13) {
             const auto signal = static_cast<std::uint32_t>(frame.rdi);
@@ -35,10 +58,12 @@ struct NativeProcessState {
             // Simple native handlers only: SIGINFO/altstack/realtime queues follow later.
             if (frame.rsi && (action.flags & ~0xd4000003ULL)) { result = -95; return true; }
             if (frame.rsi && action.handler > 1 && (!(action.flags & 0x04000000) || !action.restorer)) { result = -95; return true; }
-            if (frame.rdx && !memory.CopyOut(frame.rdx, &actions[signal-1], sizeof(Action))) { result = -14; return true; }
+            if (frame.rdx && !memory.CopyOut(frame.rdx, &Actions()[signal-1], sizeof(Action))) { result = -14; return true; }
             if (frame.rsi) {
-                action.mask = Blockable(action.mask); actions[signal-1] = action;
-                if (action.handler == 1 || (!action.handler && IgnoredDefault(signal))) pending &= ~Bit(signal);
+                action.mask = Blockable(action.mask); Actions()[signal-1] = action;
+                if (action.handler == 1 || (!action.handler && IgnoredDefault(signal))) {
+                    pending &= ~Bit(signal); if(groupPending) *groupPending&=~Bit(signal);
+                }
             }
             result = 0; return true;
         }
@@ -53,7 +78,7 @@ struct NativeProcessState {
             result = 0; return true;
         }
         if (frame.rax == 127) {
-            const auto value = pending & mask;
+            const auto value = AllPending() & mask;
             result = frame.rsi != 8 ? -22 : (memory.CopyOut(frame.rdi, &value, sizeof(value)) ? 0 : -14);
             return true;
         }
@@ -64,7 +89,9 @@ struct NativeProcessState {
             if ((target != static_cast<std::int32_t>(pid) && !(frame.rax == 62 && target == 0)) ||
                 (frame.rax == 234 && static_cast<std::uint32_t>(frame.rsi) != pid)) { result = -3; return true; }
             if (signal >= 32 || (signal >= 18 && signal <= 22)) { result = -95; return true; }
-            if (signal && (actions[signal-1].handler != 1 || (mask & Bit(signal)))) pending |= Bit(signal);
+            if (signal && (Actions()[signal-1].handler != 1 || (mask & Bit(signal)))) {
+                if(frame.rax==62 && groupPending) *groupPending|=Bit(signal); else pending|=Bit(signal);
+            }
             result = 0; return true;
         }
         return false;

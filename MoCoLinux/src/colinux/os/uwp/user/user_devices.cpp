@@ -2,6 +2,7 @@
 #include "user_devices.h"
 #include <algorithm>
 #include <cstring>
+#include "diagnostic_log.h"
 
 namespace moco { namespace uwp {
 UserDevices::UserDevices() : pixels_(std::size_t(Width) * Height, 0xff000000) {}
@@ -19,13 +20,17 @@ std::int64_t UserDevices::ConsoleRead(UserAddressSpace& memory, std::uint64_t ad
 std::int64_t UserDevices::ConsoleWrite(UserAddressSpace& memory, std::uint64_t address, std::size_t count)
 {
     if (!count) return 0;
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto size = (std::min)(count, ConsoleLimit - output_.size());
-    if (!size) return -11;
-    std::string bytes(size, '\0');
-    if (!memory.CopyIn(&bytes[0], address, size)) return -14;
-    output_ += bytes;
-    return static_cast<std::int64_t>(size);
+    std::string bytes;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto size = (std::min)(count, ConsoleLimit - output_.size());
+        if (!size) return -11;
+        bytes.resize(size);
+        if (!memory.CopyIn(&bytes[0], address, size)) return -14;
+        output_ += bytes;
+    }
+    diagnostics::Emit("guest",bytes);
+    return static_cast<std::int64_t>(bytes.size());
 }
 bool UserDevices::FeedConsole(const std::string& bytes)
 {
@@ -56,14 +61,17 @@ std::string UserDevices::TakeConsoleOutput()
 bool UserDevices::PushInput(const HostInput& input)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (events_.size() == InputLimit) return false;
+    if (events_.size() == InputLimit) { inputDropped_=true; return false; }
     events_.push_back(input);
     return true;
 }
 bool UserDevices::PopInput(HostInput& input)
 {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (events_.empty()) return false;
+    if (events_.empty()) {
+        if(!inputDropped_) return false;
+        inputDropped_=false; input={HostInput::Kind::FocusLost,0,0,0,false}; return true;
+    }
     input = events_.front();
     events_.pop_front();
     return true;

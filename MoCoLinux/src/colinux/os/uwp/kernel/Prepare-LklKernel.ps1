@@ -1,6 +1,7 @@
 param(
     [string]$MsysRoot = 'C:\msys64',
-    [ValidateRange(1, 64)][int]$Jobs = 8
+    [ValidateRange(1, 64)][int]$Jobs = 8,
+    [switch]$UseGit
 )
 $ErrorActionPreference = 'Stop'
 $taskRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\..\..\..'))
@@ -14,26 +15,75 @@ if (-not (Test-Path -LiteralPath $python) -or -not (Test-Path -LiteralPath $bash
     throw 'MSYS2 with native UCRT Python and MSYS GCC/make/flex/bison/bc is required.'
 }
 New-Item -ItemType Directory -Force -Path $cache, $source | Out-Null
-if (-not (Test-Path -LiteralPath $archive)) {
-    & curl.exe -L --fail --connect-timeout 15 --max-time 300 "https://codeload.github.com/lkl/linux/tar.gz/$($pin.revision)" -o $archive
-    if ($LASTEXITCODE -ne 0) { throw 'Pinned LKL source download failed.' }
-}
-if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.archive_sha256) {
-    throw 'LKL source archive SHA256 mismatch.'
-}
 $marker = Join-Path $source '.lkl-source-revision'
-if (-not (Test-Path -LiteralPath $marker)) {
-    & fsutil.exe file setCaseSensitiveInfo $source enable
-    if ($LASTEXITCODE -ne 0) { throw 'The Linux source directory needs case-sensitive file names.' }
-    & $python (Join-Path $PSScriptRoot 'extract_lkl.py') $archive $source
-    if ($LASTEXITCODE -ne 0) { throw 'LKL build source extraction failed.' }
-} elseif ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {
-    throw 'Existing LKL source revision differs from source.lock.json.'
-}
-if (-not (Test-Path -LiteralPath (Join-Path $source 'drivers\net\loopback.c'))) {
-    # Upgrade older cached subsets without overwriting existing native patches.
-    & $python (Join-Path $PSScriptRoot 'extract_lkl.py') $archive $source --missing-only
-    if ($LASTEXITCODE -ne 0) { throw 'LKL network source subset upgrade failed.' }
+if ($UseGit) {
+    if (-not (Test-Path -LiteralPath (Join-Path $source '.git'))) {
+        if (@(Get-ChildItem -LiteralPath $source -Force).Count) { throw 'Git preparation requires an empty source directory or an existing Git checkout.' }
+        & fsutil.exe file setCaseSensitiveInfo $source enable
+        if ($LASTEXITCODE -ne 0) { throw 'The Linux source directory needs case-sensitive file names.' }
+        & git init --quiet $source
+        if ($LASTEXITCODE -ne 0) { throw 'LKL source repository initialization failed.' }
+        & git -C $source config core.ignorecase false
+        if ($LASTEXITCODE -ne 0) { throw 'LKL case-sensitive checkout configuration failed.' }
+    }
+    # Linux tracks names such as aux.h; use this case-sensitive cache only.
+    & git -C $source config core.protectNTFS false
+    if ($LASTEXITCODE -ne 0) { throw 'LKL Linux filename configuration failed.' }
+    & git -C $source config core.longpaths true
+    if ($LASTEXITCODE -ne 0) { throw 'LKL long path configuration failed.' }
+    & git -C $source config core.autocrlf false
+    if ($LASTEXITCODE -ne 0) { throw 'LKL LF line-ending configuration failed.' }
+    if (-not (Test-Path -LiteralPath $marker)) {
+        & git -C $source -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 fetch --depth=1 --filter=blob:none $pin.repository $pin.revision
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned LKL Git fetch failed.' }
+    }
+    $patterns = & $python (Join-Path $PSScriptRoot 'extract_lkl.py') --sparse-patterns
+    if ($LASTEXITCODE -ne 0) { throw 'LKL sparse source selection failed.' }
+    $patterns | & git -C $source sparse-checkout set --no-cone --stdin
+    if ($LASTEXITCODE -ne 0) { throw 'LKL sparse checkout configuration failed.' }
+    if (-not (Test-Path -LiteralPath $marker)) {
+        & git -C $source -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=60 checkout --detach $pin.revision
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned LKL source checkout failed.' }
+        $pin.revision | Set-Content -LiteralPath $marker -Encoding ascii
+    }
+    $revision = & git -C $source rev-parse HEAD
+    if ($LASTEXITCODE -ne 0 -or $revision -ne $pin.revision -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {
+        throw 'Existing LKL source revision differs from source.lock.json.'
+    }
+} else {
+    if (-not (Test-Path -LiteralPath $archive)) {
+        $download = "$archive.download"
+        try {
+            & curl.exe -L --fail --retry 2 --retry-delay 10 --retry-max-time 90 --connect-timeout 15 --max-time 300 "https://codeload.github.com/lkl/linux/tar.gz/$($pin.revision)" -o $download
+            if ($LASTEXITCODE -ne 0) { throw 'Pinned LKL source download failed; no archive was cached. Retry Prepare-LklKernel.ps1 when the server is available.' }
+            if ((Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.archive_sha256) {
+                throw 'LKL source archive SHA256 mismatch.'
+            }
+            Move-Item -LiteralPath $download -Destination $archive
+        } finally {
+            Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.archive_sha256) {
+        throw 'LKL source archive SHA256 mismatch.'
+    }
+    if (-not (Test-Path -LiteralPath $marker)) {
+        & fsutil.exe file setCaseSensitiveInfo $source enable
+        if ($LASTEXITCODE -ne 0) { throw 'The Linux source directory needs case-sensitive file names.' }
+        & $python (Join-Path $PSScriptRoot 'extract_lkl.py') $archive $source
+        if ($LASTEXITCODE -ne 0) { throw 'LKL build source extraction failed.' }
+    } elseif ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {
+        throw 'Existing LKL source revision differs from source.lock.json.'
+    }
+    $requiredDrivers = @('drivers\net\loopback.c', 'drivers\net\net_failover.c',
+        'drivers\input\serio\serio.c', 'drivers\hid\hid-generic.c', 'drivers\hwmon\hwmon.c',
+        'arch\x86\include\uapi\asm\unistd.h', 'arch\x86\tools\relocs.c')
+    $missingDrivers = @($requiredDrivers | Where-Object { -not (Test-Path -LiteralPath (Join-Path $source $_)) })
+    if ($missingDrivers.Count) {
+        # Upgrade older cached subsets without overwriting existing native patches.
+        & $python (Join-Path $PSScriptRoot 'extract_lkl.py') $archive $source --missing-only
+        if ($LASTEXITCODE -ne 0) { throw 'LKL driver source subset upgrade failed.' }
+    }
 }
 & $python (Join-Path $PSScriptRoot 'apply_native_patches.py') $source
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel patch application failed.' }

@@ -61,6 +61,9 @@ std::int64_t UserSyscalls::Invoke(const X64SyscallFrame& frame)
         return memory_.MapAnonymous(frame.rdi, frame.rsi, static_cast<unsigned>(frame.rdx),
             (frame.r10 & NoReplace) != 0);
     }
+    case 26: // msync
+        if(frame.rdx&~7ULL) return -22;
+        return memory_.SyncMapped(frame.rdi,frame.rsi,static_cast<unsigned>(frame.rdx));
     case 10: // mprotect
         if (frame.rdx & ~7ULL) return -22;
         return memory_.Protect(frame.rdi, frame.rsi, static_cast<unsigned>(frame.rdx));

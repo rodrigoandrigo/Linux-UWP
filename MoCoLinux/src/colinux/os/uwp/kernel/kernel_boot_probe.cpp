@@ -4,10 +4,103 @@
 #include "../user/user_devices.h"
 #include <cstdio>
 #include <array>
+#include <thread>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include "desktop_probe.h"
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc > 1 && std::wstring(argv[1]) == L"script") {
-        if (argc != 4) { std::puts("usage: kernel_boot_probe script image commands-file"); return 2; }
+    wchar_t diagnosticPath[32768]{};
+    const auto diagnosticLength=GetEnvironmentVariableW(L"MOCO_DIAGNOSTIC_LOG",diagnosticPath,32768);
+    if(diagnosticLength && diagnosticLength<32768) {
+        if(!moco::uwp::diagnostics::Open(diagnosticPath)) return 4;
+        moco::uwp::diagnostics::SetCallback([](const std::string&) {});
+        moco::uwp::diagnostics::Correlate("host-component-validation");
+    }
+    if(argc>1 && (std::wstring(argv[1])==L"desktop" || std::wstring(argv[1])==L"desktop-verify")) {
+        if(!diagnosticLength) return DesktopProbe(argc,argv);
+        moco::uwp::UserDevices external;moco::uwp::kernel::KernelBootResult completed;unsigned captures=0;
+        DesktopProbeOptions options;options.devices=&external;options.result=&completed;
+        options.capture=[&](const std::vector<std::uint32_t>& pixels) {++captures;moco::uwp::diagnostics::Emit("presentation","shared acceptance capture callback");return pixels.size()==1280*720;};
+        const auto status=DesktopProbe(argc,argv,options);moco::uwp::diagnostics::Flush();
+        const auto stats=moco::uwp::diagnostics::Snapshot();
+        std::printf("M6 shared_controller=1; external_devices=1; captures=%u; log_records=%llu; log_callbacks=%llu; log_errors=%llu\n",captures,stats.records,stats.callbacks,stats.errors);
+        return status || captures!=1 || completed.status || stats.errors || !stats.callbacks?1:0;
+    }
+    if(argc>1 && (std::wstring(argv[1])==L"graphics" || std::wstring(argv[1])==L"graphics-shell")) {
+        if(argc!=7) return 2;
+        const bool shell=std::wstring(argv[1])==L"graphics-shell";
+        moco::uwp::kernel::ExecImage interpreter; moco::uwp::kernel::GraphicsBundle bundle;
+        auto loaded=moco::uwp::kernel::LoadHostExecPackage(argv[3],argv[4],interpreter);
+        if(!loaded) loaded=moco::uwp::kernel::LoadHostGraphicsBundle(argv[5],bundle);
+        if(loaded) { std::printf("GRAPHICS bundle=%lld\n",static_cast<long long>(loaded)); return 3; }
+        moco::uwp::UserDevices devices; devices.FeedConsole(shell?"wayland\nexit\n":"exec /bin/moco-wayland --test\n"); devices.CloseConsoleInput();
+        std::atomic<bool> done{false}; std::string output; int stage=0; bool capture=false,observed=false;
+        std::thread driver([&] {
+            using Input=moco::uwp::HostInput;
+            auto key=[&](unsigned code,bool down) { devices.PushInput({Input::Kind::Key,code,0,0,down}); };
+            auto click=[&](unsigned button,int x,int y) { devices.PushInput({Input::Kind::PointerMove,0,x,y,false}); devices.PushInput({Input::Kind::PointerButton,button,x,y,true}); devices.PushInput({Input::Kind::PointerButton,button+1,x,y,false}); };
+            for(unsigned ticks=0;!done && ticks<4500;++ticks) {
+                output+=devices.TakeConsoleOutput();
+                auto has=[&](const char* text) { return output.find(text)!=std::string::npos; };
+                std::uint64_t generation=0; std::vector<std::uint32_t> pixels;
+                if(!observed && has("client-red: frame callback OK") && has("client-blue: frame callback OK") && devices.Snapshot(generation,pixels)) {
+                    observed=true; char values[160]; std::snprintf(values,sizeof(values),"GRAPHICS observed RGB: %06x/%06x/%06x; generation=%llu\n",pixels[200*1280+150]&0xffffffu,pixels[250*1280+300]&0xffffffu,pixels[250*1280+600]&0xffffffu,static_cast<unsigned long long>(generation)); output+=values;
+                }
+                if(stage==0 && has("client-red: frame callback OK") && has("client-blue: frame callback OK") && devices.Snapshot(generation,pixels) &&
+                    (pixels[200*1280+150]&0xffffffu)==0xff0000u && (pixels[250*1280+300]&0xffffffu)==0x7f0080u && (pixels[250*1280+600]&0xffffffu)==0x000080u) {
+                    FILE* file=nullptr; if(!_wfopen_s(&file,argv[6],L"wb") && file) { capture=std::fwrite(pixels.data(),4,pixels.size(),file)==pixels.size(); std::fclose(file); }
+                    output+="GRAPHICS scene: two independent wl_shm clients, alpha and stacking OK\n";
+                    click(0,150,200); stage=1;
+                } else if(stage==1 && has("client-red: button 272 1")) {
+                    key('A',true);key('A',false); devices.PushInput({Input::Kind::Wheel,120,150,200,false}); devices.PushInput({Input::Kind::PointerButton,3,150,200,true}); stage=2;
+                } else if(stage==2 && has("wayland: resize started")) {
+                    devices.PushInput({Input::Kind::PointerMove,0,110,160,false}); devices.PushInput({Input::Kind::PointerButton,4,110,160,false}); stage=20;
+                } else if(stage==20 && has("client-red: configure 440x320 ack") && has("client-red: key 30 0") && has("client-red: wheel")) {
+                    click(0,600,250); stage=3;
+                } else if(stage==3 && has("client-blue: button 272 1")) {
+                    key('B',true);key('B',false);key(16,true); devices.PushInput({Input::Kind::FocusLost,0,0,0,false});key('R',true);key('R',false);stage=4;
+                } else if(stage==4 && has("client-blue: configure 1280x720 ack") && has("client-blue: key 48 0") && has("client-blue: key 42 0")) {
+                    key('Q',true);key('Q',false);stage=5;
+                } else if(stage==5 && has("client-blue: disconnected")) { click(0,150,200);stage=6;
+                } else if(stage==6 && has("client-red: keyboard enter") && has("client-blue: keyboard leave")) { key('Q',true);key('Q',false);stage=7; }
+                else if(shell && stage==7 && has("client-red: disconnected")) { key(27,true);key(27,false);stage=8; }
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            if(!done) { output+="GRAPHICS driver timeout\n"; key(27,true); }
+        });
+        const auto result=moco::uwp::kernel::RunLinuxSession(devices,argv[2],nullptr,nullptr,nullptr,&interpreter,&bundle);
+        done=true; driver.join(); output+=devices.TakeConsoleOutput();
+        std::printf("%sGRAPHICS status=%lld; exit=%u; stage=%d; capture=%u; signal=%u; fault=%x; ip=%llx; address=%llx; mount=%lld; unmount=%lld; sync=%lld; flush=%lld\n",output.c_str(),
+            static_cast<long long>(result.status),result.terminalExit,stage,unsigned(capture),result.terminalSignal,result.terminalFaultCode,
+            static_cast<unsigned long long>(result.terminalFaultInstruction),static_cast<unsigned long long>(result.terminalFaultAddress),
+            static_cast<long long>(result.mount),static_cast<long long>(result.unmount),static_cast<long long>(result.diskSync),static_cast<long long>(result.diskFlush));
+        return result.status || result.terminalExit || stage!=(shell?8:7) || !capture?1:0;
+    }
+    if(argc>1 && std::wstring(argv[1])==L"link-host") {
+        if(argc!=5) return 2;
+        moco::uwp::kernel::ExecImage image;
+        auto status=moco::uwp::kernel::LoadHostExecPackage(argv[2],argv[3],image);
+        moco::uwp::ProfiledElf linked; linked.bytes={0xa5}; linked.sites={0xdeadbeef}; unsigned modules=0;
+        if(!status) status=moco::uwp::LinkProfiledModules(image,"/modules/program",[&](const std::string& name,moco::uwp::ProfiledElf& output)->std::int64_t {
+            const auto at=name.find_last_of('/'); const auto leaf=name.substr(at==std::string::npos?0:at+1);
+            std::wstring file=std::wstring(argv[4])+L"\\"; file.append(leaf.begin(),leaf.end());
+            moco::uwp::kernel::ExecImage loaded;
+            const auto error=moco::uwp::kernel::LoadHostExecPackage(file.c_str(),(file+L".moco").c_str(),loaded);
+            if(!error) { output=std::move(static_cast<moco::uwp::ProfiledElf&>(loaded)); ++modules; } return error;
+        },linked);
+        std::printf("LINK status=%lld; dependencies=%u; bytes=%llu; sites=%llu; entry=%llx; phdr=%llx; preserved=%u\n",static_cast<long long>(status),modules,
+            static_cast<unsigned long long>(linked.bytes.size()),static_cast<unsigned long long>(linked.sites.size()),
+            static_cast<unsigned long long>(linked.auxEntry),static_cast<unsigned long long>(linked.auxPhdr),
+            unsigned(linked.bytes==std::vector<unsigned char>{0xa5} && linked.sites==std::vector<std::uint64_t>{0xdeadbeef}));
+        return status?3:0;
+    }
+    if (argc > 1 && (std::wstring(argv[1]) == L"script" || std::wstring(argv[1])==L"script-musl")) {
+        const bool withMusl=std::wstring(argv[1])==L"script-musl";
+        if (argc != (withMusl?6:4)) { std::puts("usage: kernel_boot_probe script image commands-file [musl-elf musl-profile for script-musl]"); return 2; }
+        moco::uwp::kernel::ExecImage interpreter;
+        if(withMusl) { const auto error=moco::uwp::kernel::LoadHostExecPackage(argv[4],argv[5],interpreter); if(error) { std::printf("MUSL validation=%lld\n",static_cast<long long>(error)); return 3; } }
         std::FILE* file = nullptr;
         if (_wfopen_s(&file, argv[3], L"rb") || !file) return 2;
         std::array<char, 65537> bytes;
@@ -18,14 +111,15 @@ int wmain(int argc, wchar_t** argv)
         moco::uwp::UserDevices devices;
         if (!devices.FeedConsole(std::string(bytes.data(), size))) return 2;
         devices.CloseConsoleInput();
-        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2]);
+        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2],nullptr,nullptr,nullptr,withMusl?&interpreter:nullptr);
         std::printf("%s", devices.TakeConsoleOutput().c_str());
-        std::printf("SCRIPT status=%lld; exit=%u; exec=%llu; mount=%lld; unmount=%lld; sync=%lld; flush=%lld; signal=%u; resumes=%llu; yields=%llu; fs_repairs=%llu\n",
+        std::printf("SCRIPT status=%lld; exit=%u; exec=%llu; mount=%lld; unmount=%lld; sync=%lld; flush=%lld; signal=%u; resumes=%llu; yields=%llu; fs_repairs=%llu; vm_copy_bytes=%llu; vm_peak_snapshot_bytes=%llu\n",
             static_cast<long long>(result.status), result.terminalExit, static_cast<unsigned long long>(result.execTransitions),
             static_cast<long long>(result.mount), static_cast<long long>(result.unmount),
             static_cast<long long>(result.diskSync), static_cast<long long>(result.diskFlush), result.terminalSignal,
             static_cast<unsigned long long>(result.terminalResumes),static_cast<unsigned long long>(result.terminalYields),
-            static_cast<unsigned long long>(result.terminalTlsRecoveries));
+            static_cast<unsigned long long>(result.terminalTlsRecoveries),
+            static_cast<unsigned long long>(result.vmSnapshotBytes),static_cast<unsigned long long>(result.vmPeakSnapshotBytes));
         return result.status ? 1 : static_cast<int>(result.terminalExit);
     }
     if (argc > 1 && std::wstring(argv[1]) == L"install") {

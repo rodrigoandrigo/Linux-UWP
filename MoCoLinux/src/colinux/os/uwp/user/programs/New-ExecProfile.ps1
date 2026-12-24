@@ -10,8 +10,8 @@ if (-not $OutputPath) { $OutputPath = $ElfPath + '.moco' }
 $bytes = [IO.File]::ReadAllBytes($ElfPath)
 if ($bytes.Length -lt 64 -or $bytes.Length -gt 16MB -or $bytes[0] -ne 0x7f -or
     [Text.Encoding]::ASCII.GetString($bytes,1,3) -ne 'ELF' -or $bytes[4] -ne 2 -or $bytes[5] -ne 1 -or
-    [BitConverter]::ToUInt16($bytes,16) -ne 2 -or [BitConverter]::ToUInt16($bytes,18) -ne 62) {
-    throw 'Expected a bounded static little-endian x86-64 ET_EXEC ELF.'
+    [BitConverter]::ToUInt16($bytes,16) -notin @(2,3) -or [BitConverter]::ToUInt16($bytes,18) -ne 62) {
+    throw 'Expected a bounded little-endian x86-64 ET_EXEC/ET_DYN ELF.'
 }
 $symbols = & (Join-Path $LlvmBin 'llvm-nm.exe') --defined-only $ElfPath
 if ($LASTEXITCODE -ne 0) { throw 'ELF symbol extraction failed.' }
@@ -22,7 +22,7 @@ $sites = @($symbols | ForEach-Object {
         [Convert]::ToUInt64($address,16)
     }
 } | Sort-Object -Unique)
-if ($sites.Count -lt 1 -or $sites.Count -gt 128) { throw 'Expected 1..128 explicit syscall-site symbols.' }
+if ($sites.Count -gt 128) { throw 'Expected at most 128 explicit syscall-site symbols.' }
 $phoff = [BitConverter]::ToUInt64($bytes,32)
 $phsize = [BitConverter]::ToUInt16($bytes,54)
 $phcount = [BitConverter]::ToUInt16($bytes,56)

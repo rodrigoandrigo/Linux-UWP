@@ -112,6 +112,19 @@ static void exec_command(char* args) {
     if(result<0) { out("execve: falhou; programa anterior preservado; errno="); number(-result); out("\n"); }
     else out("ERRO: execve retornou apos sucesso\n");
 }
+static void wayland_command(int session) {
+    long child=sys(57,0,0,0);
+    if(child<0) { error(child); return; }
+    if(!child) {
+        char* arguments[]={"/bin/moco-wayland",session?"--session":0,0};
+        linux_call(59,(long)arguments[0],(long)arguments,(long)environment,0,0);
+        sys(60,127,0,0); return;
+    }
+    int status=0;
+    long result=linux_call(61,child,(long)&status,0,0,0);
+    if(result<0) error(result);
+    else { out("wayland: status="); number(status); out("\n"); }
+}
 static void shell_command(const char* executable) {
     if(!*executable) executable="/bin/busybox";
     long master=openfile("/dev/ptmx",0x102);
@@ -204,7 +217,7 @@ int terminal_main(long argc, char** argv, char** envp) {
         char* args=line; while(*args && *args!=' ') ++args;
         if(*args) { *args++=0; while(*args==' ') ++args; }
         if(equal(line,"exit")) { out("Sessao Linux encerrada.\n"); return 0; }
-        if(equal(line,"help")) out("help uname pwd ls [dir] cd dir mkdir dir write arquivo texto cat arquivo echo texto graphics desktop shell [caminho-BusyBox] exec caminho [args] cp origem destino chmod modo caminho exit\n");
+        if(equal(line,"help")) out("help uname pwd ls [dir] cd dir mkdir dir write arquivo texto cat arquivo echo texto graphics desktop wayland session shell [caminho-BusyBox] exec caminho [args] cp origem destino chmod modo caminho exit\n");
         else if(equal(line,"uname")) uname_command();
         else if(equal(line,"pwd")) { char path[4096]; long r=sys(79,(long)path,sizeof(path),0); if(r<0) error(r); else { out(path); out("\n"); } }
         else if(equal(line,"ls")) list(args);
@@ -215,6 +228,8 @@ int terminal_main(long argc, char** argv, char** envp) {
         else if(equal(line,"echo")) { out(args); out("\n"); }
         else if(equal(line,"graphics")) graphics();
         else if(equal(line,"desktop")) desktop();
+        else if(equal(line,"wayland")) wayland_command(0);
+        else if(equal(line,"session")) wayland_command(1);
         else if(equal(line,"shell")) shell_command(args);
         else if(equal(line,"exec")) exec_command(args);
         else if(equal(line,"cp")) copyfile(args);

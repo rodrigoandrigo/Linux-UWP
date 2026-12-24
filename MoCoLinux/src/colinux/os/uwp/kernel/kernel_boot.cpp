@@ -9,6 +9,7 @@
 #include "../user/programs/argv_test_image.h"
 #include <atomic>
 #include <cstring>
+#include <algorithm>
 
 extern "C" int64_t lkl_syscall(int64_t number, int64_t* arguments);
 extern "C" int64_t lkl_sys_halt();
@@ -111,7 +112,8 @@ bool ProbeForkState()
 }
 }
 static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath,
-    const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr)
+    const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr,
+    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr)
 {
     KernelBootResult result;
     if ((install != nullptr) != (programName != nullptr) || (install && !diskPath)) {
@@ -162,6 +164,10 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     if (!result.mount) result.mount=Call(40,Pointer(ptsType),Pointer(pts),Pointer(ptsType),0,Pointer(ptsOptions));
     const bool ptsMounted=!result.mount;
     if (!result.mount) result.mount=Call(36,Pointer(ptmxTarget),-100,Pointer(ptmx));
+    const char shm[]="/dev/shm", shmType[]="tmpfs", shmOptions[]="mode=1777";
+    if(!result.mount) result.mount=Call(34,-100,Pointer(shm),01777);
+    if(!result.mount) result.mount=Call(40,Pointer(shmType),Pointer(shm),Pointer(shmType),6,Pointer(shmOptions));
+    const bool shmMounted=!result.mount;
     const char device[] = "/dev/mocodisk", home[] = "/home", filesystem[] = "minix", root[] = "/";
     if (diskPath && !result.mount) {
         result.mount = moco_kernel_moco_disk_major > 0 ? Call(33, -100, Pointer(device), 0060600,
@@ -183,6 +189,22 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
             argvfixture::Sites, sizeof(argvfixture::Sites)/sizeof(argvfixture::Sites[0]));
         if (!installed && bundledUserspace) installed = InstallExecImage("/bin/busybox", bundledUserspace->bytes.data(), bundledUserspace->bytes.size(),
             bundledUserspace->sites.data(), bundledUserspace->sites.size());
+        if(!installed && bundledInterpreter) {
+            const char lib[]="/lib", alias[]="/lib/libc.so", target[]="ld-musl-x86_64.so.1";
+            const char profileAlias[]="/lib/libc.so.moco",profileTarget[]="ld-musl-x86_64.so.1.moco";
+            installed=Call(34,-100,Pointer(lib),0755); if(installed==-17) installed=0;
+            if(!installed) installed=InstallExecImage(MuslInterpreter,bundledInterpreter->bytes.data(),bundledInterpreter->bytes.size(),bundledInterpreter->sites.data(),bundledInterpreter->sites.size());
+            if(!installed) installed=Call(36,Pointer(target),-100,Pointer(alias));
+            if(!installed) installed=Call(36,Pointer(profileTarget),-100,Pointer(profileAlias));
+        }
+        if(!installed && graphics) {
+            const char* directories[]={"/lib","/lib/libweston-10","/run","/run/user","/run/user/0"};
+            for(const auto directory:directories) { if(installed) break; installed=Call(34,-100,Pointer(directory),0700); if(installed==-17) installed=0; }
+            for(const auto& item:*graphics) {
+                if(installed) break;
+                installed=InstallExecImage(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size(),item.second.sites.data(),item.second.sites.size());
+            }
+        }
         ExecImage image;
         result.terminalStatus = installed ? installed : LoadExecImage("/bin/moco-terminal", image);
         if (!result.terminalStatus) {
@@ -202,6 +224,7 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
                 result.terminalResumes += elf.resumeCount;
                 result.terminalYields += elf.yieldCount;
                 result.terminalTlsRecoveries += elf.tlsRecoveries;
+                result.vmSnapshotBytes+=elf.vmSnapshotBytes; result.vmPeakSnapshotBytes=(std::max)(result.vmPeakSnapshotBytes,elf.vmPeakSnapshotBytes);
                 result.execTransitions += elf.execCount;
                 if (!elf.execRequested || elf.status) break;
                 auto next = backend.TakeExec();
@@ -215,6 +238,10 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         Call(49, Pointer(root));
         result.diskSync = Call(81); // asm-generic sync data and inode metadata before detaching the image
         result.unmount = Call(39, Pointer(home), 0);
+    }
+    if(shmMounted) {
+        const auto error=Call(39,Pointer(shm),0);
+        if(!result.unmount) result.unmount=error;
     }
     if (ptsMounted) {
         const auto directoryError=Call(49,Pointer(root));
@@ -238,8 +265,8 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     return result;
 }
 KernelBootResult RunKernelBootProbe() { return RunKernel(nullptr, nullptr); }
-KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace) {
-    return RunKernel(&devices, diskPath, install, programName, bundledUserspace);
+KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics) {
+    return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics);
 }
 } } }
 

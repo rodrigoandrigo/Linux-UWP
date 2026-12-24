@@ -22,7 +22,7 @@ cd "$build"
     --disable NLS --disable BLK_DEV_NVME --disable VIRTIO_NET --disable MODULES \
     --disable DEBUG_INFO --disable DEBUG_INFO_DWARF4 --enable DEBUG_INFO_NONE \
     --enable PRINTK --enable PROC_FS --enable SYSFS --enable MINIX_FS \
-    --enable EVENTFD --enable TIMERFD --enable EPOLL
+    --enable EVENTFD --enable TIMERFD --enable EPOLL --enable MEMFD_CREATE --enable FILE_LOCKING
 make -f "$source/Makefile" ARCH=lkl CC=gcc HOSTCC=gcc olddefconfig
 grep -q '^CONFIG_64BIT=y$' .config
 grep -q '^CONFIG_EVENTFD=y$' .config
@@ -30,6 +30,8 @@ grep -q '^CONFIG_TIMERFD=y$' .config
 grep -q '^CONFIG_EPOLL=y$' .config
 grep -q '^CONFIG_NET=y$' .config
 grep -q '^CONFIG_UNIX=y$' .config
+grep -q '^CONFIG_MEMFD_CREATE=y$' .config
+grep -q '^CONFIG_FILE_LOCKING=y$' .config
 grep -q '^CONFIG_OUTPUT_FORMAT="pe-x86-64"$' .config
 make -f "$source/Makefile" ARCH=lkl CC=gcc HOSTCC=gcc \
     KCFLAGS="-fno-asynchronous-unwind-tables -fno-unwind-tables" -j"$jobs"

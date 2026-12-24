@@ -14,6 +14,7 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include "../user/diagnostic_log.h"
 
 static_assert(sizeof(lkl_host_operations) == 42 * sizeof(void*), "pinned LKL host-ops ABI");
 static_assert(sizeof(lkl_jmp_buf) >= 248, "native scheduler context fits kernel storage");
@@ -38,6 +39,7 @@ HANDLE logFile = INVALID_HANDLE_VALUE;
 void Print(const char* text, int size)
 {
     if (size <= 0) return;
+    diagnostics::Emit("kernel",text,static_cast<std::size_t>(size));
 #ifdef MOCO_LKL_CONSOLE_PROBE
     std::fwrite(text, 1, static_cast<std::size_t>(size), stdout);
     std::fflush(stdout);
@@ -51,7 +53,7 @@ void Print(const char* text, int size)
         if (log.size() < 1024 * 1024) log.append(text, (std::min)(std::size_t(size), 1024 * 1024 - log.size()));
     } catch (...) {}
 }
-void Panic() { Print("LKL HOST PANIC\n", 15); std::abort(); }
+void Panic() { Print("LKL HOST PANIC\n", 15); diagnostics::Flush();std::abort(); }
 lkl_sem* SemAlloc(int count)
 {
     auto sem = new(std::nothrow) lkl_sem;

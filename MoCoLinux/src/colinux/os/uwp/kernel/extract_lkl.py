@@ -7,19 +7,26 @@ import sys
 import tarfile
 
 registry = json.loads(Path(__file__).with_name("source.lock.json").read_text())
+subtrees = (
+    "arch/lkl/", "arch/x86/entry/syscalls/", "arch/x86/include/uapi/", "arch/x86/tools/", "tools/lkl/", "tools/include/", "tools/build/", "tools/scripts/",
+    "include/", "scripts/", "kernel/", "mm/", "init/", "lib/", "ipc/", "io_uring/", "security/",
+    "block/", "crypto/", "fs/", "net/", "certs/",
+    "drivers/base/", "drivers/char/", "drivers/tty/", "drivers/irqchip/",
+    "drivers/clocksource/", "drivers/of/", "drivers/virtio/", "drivers/block/",
+    "drivers/input/", "drivers/hid/", "drivers/hwmon/",
+    "drivers/acpi/", "drivers/firmware/", "drivers/net/loopback.c", "drivers/net/net_failover.c",
+)
+
+if sys.argv[1:] == ["--sparse-patterns"]:
+    print("/*\n!/*/\n/**/Kconfig*\n/**/Makefile*")
+    print("\n".join("/" + path for path in subtrees))
+    raise SystemExit(0)
+
 archive, destination = map(Path, sys.argv[1:3])
 missing_only = "--missing-only" in sys.argv[3:]
 if hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() != registry["archive_sha256"]:
     raise SystemExit("LKL archive SHA256 mismatch")
 prefix = "linux-" + registry["revision"]
-subtrees = (
-    "arch/lkl/", "arch/x86/entry/syscalls/", "tools/lkl/", "tools/include/", "tools/build/", "tools/scripts/",
-    "include/", "scripts/", "kernel/", "mm/", "init/", "lib/", "ipc/", "io_uring/", "security/",
-    "block/", "crypto/", "fs/", "net/", "certs/",
-    "drivers/base/", "drivers/char/", "drivers/tty/", "drivers/irqchip/",
-    "drivers/clocksource/", "drivers/of/", "drivers/virtio/", "drivers/block/",
-    "drivers/acpi/", "drivers/firmware/", "drivers/net/loopback.c",
-)
 destination.mkdir(parents=True, exist_ok=True)
 count = 0
 with tarfile.open(archive, "r|gz") as source:

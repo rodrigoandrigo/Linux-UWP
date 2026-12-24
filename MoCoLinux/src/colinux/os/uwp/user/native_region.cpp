@@ -7,7 +7,81 @@
 #include <algorithm>
 
 namespace moco { namespace uwp {
+namespace {
+struct ModuleRegistration {
+    std::vector<RUNTIME_FUNCTION> functions;
+    bool registered=false;
+    ~ModuleRegistration() { if(registered) RtlDeleteFunctionTable(functions.data()); }
+};
+}
+bool NativeRegion::RegisterModule(const std::vector<std::pair<std::uint64_t,std::uint64_t>>& ranges,std::size_t meta,void* handler,void* cookie) {
+    if(ranges.empty()) return true;
+    if(registration_ || !handler || !cookie || meta>size_ || 8192>size_-meta) return false;
+    try {
+        auto registration=std::make_unique<ModuleRegistration>();
+        if(!Protect(meta,8192,Access::ReadWrite)) return false;
+        unsigned char unwind[16]={9,0,0,0}; const auto thunk=static_cast<DWORD>(meta+4096);
+        std::memcpy(unwind+4,&thunk,4); std::memcpy(unwind+8,&cookie,8);
+        unsigned char code[]={0x48,0xb8,0,0,0,0,0,0,0,0,0xff,0xe0}; std::memcpy(code+2,&handler,8);
+        if(!Write(meta,unwind,sizeof(unwind)) || !Write(meta+4096,code,sizeof(code))) return false;
+        const auto base=reinterpret_cast<std::uintptr_t>(base_);
+        for(const auto& range:ranges) {
+            if(range.first<base || range.second<=range.first || range.second-base>meta) return false;
+            registration->functions.push_back({static_cast<DWORD>(range.first-base),static_cast<DWORD>(range.second-base),static_cast<DWORD>(meta)});
+        }
+        std::sort(registration->functions.begin(),registration->functions.end(),[](const auto& a,const auto& b) { return a.BeginAddress<b.BeginAddress; });
+        if(registration->functions.empty() || !Protect(meta,4096,Access::Read) || !Protect(meta+4096,4096,Access::ExecuteRead)) return false;
+        if(!RtlAddFunctionTable(registration->functions.data(),static_cast<DWORD>(registration->functions.size()),base)) return false;
+        registration->registered=true; registration_=registration.release(); return true;
+    } catch(const std::bad_alloc&) { return false; }
+}
+NativeSection::~NativeSection() {
+    if(view_) UnmapViewOfFile(view_);
+    if(handle_) CloseHandle(handle_);
+}
+bool NativeSection::Create() {
+    if(handle_) return true;
+    handle_=CreateFileMappingFromApp(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE|SEC_RESERVE,Limit,nullptr);
+    if(!handle_) return false;
+    view_=MapViewOfFileFromApp(handle_,FILE_MAP_READ|FILE_MAP_WRITE,0,Limit);
+    if(!view_) { CloseHandle(handle_); handle_=nullptr; return false; }
+    return true;
+}
+bool NativeSection::Commit(std::size_t bytes) {
+    if(bytes>Limit || !Create()) return false;
+    const auto rounded=(bytes+4095)&~std::size_t(4095);
+    if(rounded<=committed_) return true;
+    if(!VirtualAllocFromApp(static_cast<unsigned char*>(view_)+committed_,rounded-committed_,MEM_COMMIT,PAGE_READWRITE)) return false;
+    committed_=rounded; return true;
+}
 NativeRegion::~NativeRegion() { Reset(); }
+bool NativeRegion::MapShared(const std::shared_ptr<NativeSection>& section,std::size_t offset,std::size_t bytes,std::uintptr_t exactAddress) {
+    const auto prefix=offset%65536;
+    if(!section || !bytes || offset%4096 || bytes%4096 || offset>NativeSection::Limit || bytes>NativeSection::Limit-offset ||
+        (exactAddress && (exactAddress<65536+prefix || (exactAddress-prefix)%65536))) { error_=ERROR_INVALID_PARAMETER; return false; }
+    if(!section->Commit(offset+bytes)) { error_=ERROR_NOT_ENOUGH_MEMORY; return false; }
+    if(exactAddress) {
+        MEMORY_BASIC_INFORMATION info{};
+        const auto requested=exactAddress-prefix;
+        if(!VirtualQuery(reinterpret_cast<void*>(requested),&info,sizeof(info)) || info.State!=MEM_FREE || info.RegionSize<bytes+prefix) {
+            error_=ERROR_INVALID_ADDRESS; return false;
+        }
+    }
+    std::vector<Access> access(bytes/4096,Access::None);
+    auto view=MapViewOfFile3FromApp(section->Handle(),GetCurrentProcess(),exactAddress ? reinterpret_cast<void*>(exactAddress-prefix) : nullptr,
+        offset-prefix,bytes+prefix,0,PAGE_READWRITE,nullptr,0);
+    if(!view) { error_=GetLastError(); return false; }
+    // Windows requires a 64 KiB section offset. The prefix is outside the Linux
+    // mapping and must not expose preceding file pages through this alias.
+    ULONG previous;
+    if(prefix && !VirtualProtectFromApp(view,prefix,PAGE_NOACCESS,&previous)) {
+        error_=GetLastError(); UnmapViewOfFile(view); return false;
+    }
+    Reset(); view_=view; base_=static_cast<unsigned char*>(view)+prefix; size_=bytes;
+    section_=section; sectionOffset_=offset; access_.swap(access);
+    if(!Protect(0,bytes,Access::None)) { const auto e=error_; Reset(); error_=e; return false; }
+    error_=ERROR_SUCCESS; return true;
+}
 bool NativeRegion::Allocate(std::size_t bytes, std::uintptr_t exactAddress)
 {
     // Explicit per-region limit; allocation metadata/other regions are separate.
@@ -50,6 +124,17 @@ bool NativeRegion::Protect(std::size_t offset, std::size_t bytes, Access access)
     case Access::ExecuteRead: protection = PAGE_EXECUTE_READ; break;
     default: error_ = ERROR_INVALID_PARAMETER; return false;
     }
+    if(section_) {
+        if(access==Access::ExecuteRead) { error_=ERROR_ACCESS_DENIED; return false; }
+        const auto committed=section_->Committed();
+        const auto start=sectionOffset_+offset;
+        const auto count=start<committed ? (std::min)(bytes,committed-start) : 0;
+        if(access!=Access::None && count!=bytes) { error_=ERROR_INVALID_ADDRESS; return false; }
+        ULONG previous;
+        if(count && !VirtualProtectFromApp(static_cast<unsigned char*>(base_)+offset,count,protection,&previous)) { error_=GetLastError(); return false; }
+        std::fill(access_.begin()+offset/4096,access_.begin()+(offset+bytes)/4096,access);
+        error_=ERROR_SUCCESS; return true;
+    }
     auto address = static_cast<unsigned char*>(base_) + offset;
     // No RWX mode: executable pages are sealed after writing.
     if (access == Access::ExecuteRead &&
@@ -89,7 +174,10 @@ bool NativeRegion::Write(std::size_t offset, const void* input, std::size_t byte
 }
 void NativeRegion::Reset()
 {
-    if (base_) VirtualFree(base_, 0, MEM_RELEASE);
+    delete static_cast<ModuleRegistration*>(registration_); registration_=nullptr;
+    if(view_) UnmapViewOfFile(view_);
+    else if (base_) VirtualFree(base_, 0, MEM_RELEASE);
+    view_=nullptr; section_.reset(); sectionOffset_=0;
     base_ = nullptr;
     size_ = 0;
     access_.clear();
@@ -101,6 +189,8 @@ bool NativeRegion::Capture(Image& output)
         Image next;
         next.address = reinterpret_cast<std::uintptr_t>(base_);
         next.access = access_; next.bytes.resize(size_);
+        // Shared views keep their live contents in the section, not a stale bank.
+        if(section_) { output=std::move(next); error_=ERROR_SUCCESS; return true; }
         for (std::size_t page = 0; page < next.access.size(); ++page) {
             const auto offset = page * 4096;
             const bool hidden = next.access[page] == Access::None;
@@ -127,7 +217,8 @@ bool NativeRegion::Valid(const Image& image)
 }
 bool NativeRegion::Install(const Image& image)
 {
-    if (!Protect(0, size_, Access::ReadWrite) || !Write(0, image.bytes.data(), size_)) return false;
+    if(image.bytes.size()!=size_ || image.access.size()!=size_/4096) { error_=ERROR_INVALID_DATA; return false; }
+    if (!section_ && (!Protect(0, size_, Access::ReadWrite) || !Write(0, image.bytes.data(), size_))) return false;
     for (std::size_t page = 0; page < image.access.size();) {
         auto end = page + 1;
         while (end < image.access.size() && image.access[end] == image.access[page]) ++end;

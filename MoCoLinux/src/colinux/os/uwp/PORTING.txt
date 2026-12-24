@@ -1,6 +1,11 @@
 Native Windows/UWP user-mode port -- experimental host foundation
 ================================================================
 
+For the current desktop gap assessment and proposed next implementation, see
+Linux-Xbox/DESKTOP-ROADMAP.md at the workspace root (2026-12-23). Earlier scope
+and validation statements below are historical; current code and local evidence
+take precedence. The assessment does not claim Xbox hardware validation.
+
 Current status: a trusted static Linux ELF fixture now executes natively in
 the registered Linux-Xbox UWP AppContainer on the PC. An experimental Linux
 6.12 LKL kernel also boots with native Windows/UWP host callbacks;

@@ -9,7 +9,7 @@
 namespace moco { namespace uwp {
 // Host transport, not an evdev/fbdev ABI or a guest kernel driver.
 struct HostInput {
-    enum class Kind { PointerMove, PointerButton, Key } kind;
+    enum class Kind { PointerMove, PointerButton, Key, Wheel, FocusLost } kind;
     std::uint32_t code;
     std::int32_t x, y;
     bool pressed;
@@ -38,6 +38,7 @@ private:
     bool inputClosed_ = false;
     std::string output_;
     std::deque<HostInput> events_;
+    bool inputDropped_ = false;
     std::vector<std::uint32_t> pixels_;
     std::uint64_t generation_ = 1;
 };

@@ -71,6 +71,7 @@ void TestDevicesElf()
     for (unsigned i = 0; i < 1024; ++i) CHECK(devices.PushInput(event));
     CHECK(!devices.PushInput(event));
     for (unsigned i = 0; i < 1024; ++i) CHECK(devices.PopInput(received) && received.code == 65 && received.pressed);
+    CHECK(devices.PopInput(received) && received.kind==HostInput::Kind::FocusLost);
     CHECK(!devices.PopInput(received));
     std::uint64_t generation = 0;
     std::vector<std::uint32_t> pixels;

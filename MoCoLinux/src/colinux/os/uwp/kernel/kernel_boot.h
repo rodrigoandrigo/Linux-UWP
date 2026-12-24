@@ -2,6 +2,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include "elf_exec.h"
 namespace moco { namespace uwp { class UserDevices; namespace kernel {
 struct ExecImage;
 struct KernelBootResult {
@@ -22,6 +23,7 @@ struct KernelBootResult {
     std::uint64_t terminalResumes = 0;
     std::uint64_t terminalYields = 0;
     std::uint64_t terminalTlsRecoveries = 0;
+    std::uint64_t vmSnapshotBytes=0, vmPeakSnapshotBytes=0;
     std::int64_t forkState = -38;
     std::uint64_t execTransitions = 0;
     std::int64_t install = 0;
@@ -34,5 +36,6 @@ KernelBootResult RunKernelBootProbe();
 // Boots once, runs the built-in native Linux terminal/graphical environment
 // until its exit command, then halts. Shares the once-per-process kernel image.
 KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath = nullptr,
-    const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr);
+    const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr,
+    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr);
 } } }

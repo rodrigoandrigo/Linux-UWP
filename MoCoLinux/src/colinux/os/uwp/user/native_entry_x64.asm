@@ -57,16 +57,15 @@ native_save_stack:
     mov [rdx], rsp
     cmp qword ptr [rdx+28h], 0
     jne native_resume
-    mov r10, rsp
-    ; Commit ordinary Windows stack pages; keep guest RSP inside TEB bounds.
-    mov r9, [rdx+60h]
-    shr r9, 12
-native_initial_probe:
-        sub rsp, 1000h
-        mov byte ptr [rsp], 0
-    dec r9
-    jne native_initial_probe
-    lea rsp, [r10-80h]
+    mov rax, gs:[08h]
+    mov [rdx+68h], rax
+    mov rax, gs:[10h]
+    mov [rdx+70h], rax
+    mov rax, [rdx+78h]
+    mov gs:[08h], rax
+    mov rax, [rdx+80h]
+    mov gs:[10h], rax
+    mov rsp, [rdx+78h]
     mov r11, rcx
     mov rcx, [rdx+20h]
     lea rax, [rcx*8+0fh]
@@ -82,25 +81,12 @@ native_initial_probe:
     cld
     jmp rax
 native_resume:
-    ; Commit scratch stack below the guest before restoring its saved bytes.
-    ; The current host frames must not overlap the guest being reinstated.
-    mov r10, rsp
-    mov r9, [rdx+60h]
-    add r9, 10000h
-    shr r9, 12
-native_resume_probe:
-        sub rsp, 1000h
-        mov byte ptr [rsp], 0
-    dec r9
-    jne native_resume_probe
-    mov rsp, r10
+    mov rax, gs:[08h]
+    mov [rdx+68h], rax
+    mov rax, gs:[10h]
+    mov [rdx+70h], rax
     mov r8, [rdx+28h]
-    mov rsi, [rdx+30h]
-    mov rdi, [rdx+38h]
-    mov r9, rdi
-    mov rcx, [rdx+40h]
-    cld
-    rep movsb
+    mov r9, [rdx+38h]
     cmp qword ptr [rdx+50h], 0
     je native_resume_context
     mov rax, [rdx+48h]
@@ -113,16 +99,25 @@ native_resume_context:
     sub rsp, 20h
     mov rcx, r8
     mov r12, rdx
+    mov rax, [rdx+78h]
+    mov gs:[08h], rax
+    mov rax, [rdx+80h]
+    mov gs:[10h], rax
     xor edx, edx
     call RtlRestoreContext
     ; A rejected CONTEXT returns an NTSTATUS. Keep the host recoverable.
     mov [r12+58h], rax
     mov rsp, [r12]
+    mov rdx, r12
     jmp MocoNativeLeave
 MocoNativeEnter ENDP
 
 ; Exception continuation sets RSP to savedStack, RAX to guest exit code.
 MocoNativeLeave PROC
+    mov rcx, [rdx+68h]
+    mov gs:[08h], rcx
+    mov rcx, [rdx+70h]
+    mov gs:[10h], rcx
     cld
     ldmxcsr [rsp+0a0h]
     fldcw [rsp+0a4h]

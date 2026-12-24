@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Apply the bounded frame walk needed when Linux reaches MSVC host frames."""
+"""Apply pinned native-host, mapping, device and process-identity adaptations."""
 from pathlib import Path
 import shutil
 import sys
 
-path = Path(sys.argv[1]) / "arch/lkl/kernel/stacktrace.c"
+source = Path(sys.argv[1])
+path = source / "arch/lkl/kernel/stacktrace.c"
 kernel_dir = path.parent
 block_source = Path(__file__).with_name("native_block.c")
 block_destination = kernel_dir / "moco_disk.c"
@@ -43,9 +44,48 @@ elif after.replace("frame_addr", "current") in text:
 elif after not in text:
     raise SystemExit("Pinned frame walker differs; refusing a speculative source patch")
 
+mapping_service = """
+\t/* MOCO_NATIVE_MAPPING_FILE: independent, positioned-I/O mapping anchor. */
+\tif (no == -0x4d4f4350L) {
+\t\tstruct file *file = fget((unsigned int)params[0]), *copy;
+\t\tint fd;
+\t\tif (!file) return -EBADF;
+\t\tcopy = file_clone_open(file);
+\t\tfput(file);
+\t\tif (IS_ERR(copy)) return PTR_ERR(copy);
+\t\tcopy->f_flags &= ~O_APPEND;
+\t\tfd = get_unused_fd_flags(O_CLOEXEC);
+\t\tif (fd < 0) { fput(copy); return fd; }
+\t\tfd_install(fd, copy);
+\t\ttask_work_run();
+\t\treturn fd;
+\t}
+"""
+
 # Private host-only service: inspect a live descriptor inside LKL's task context.
 # No guest syscall is mapped to this negative number. fget pins the file for
 # inspection; the reported count excludes that temporary reference.
+# Calls from native tasks are serialized by the existing cooperative scheduler.
+# Snapshot its process ID at the same places Linux snapshots its own peer PID;
+# uid/gid and the lifetime of the credential remain the real kernel mechanisms.
+credential_service = """
+\t/* MOCO_NATIVE_PEERCRED: PID snapshot follows the real Unix peer lifetime. */
+\tif (no == -0x4d4f4351L) {
+\t\tstruct file *file;
+\t\tstruct socket *sock;
+\t\tlong pid;
+\t\tif (params[0] == -1) { moco_native_pid = params[1]; return 0; }
+\t\tfile = fget((unsigned int)params[0]);
+\t\tif (!file) return -EBADF;
+\t\tsock = sock_from_file(file);
+\t\tif (!sock || sock->sk->sk_family != AF_UNIX) { fput(file); return -ENOTSOCK; }
+\t\tspin_lock(&sock->sk->sk_peer_lock);
+\t\tpid = unix_sk(sock->sk)->moco_peer_pid;
+\t\tspin_unlock(&sock->sk->sk_peer_lock);
+\t\tfput(file);
+\t\treturn pid;
+\t}
+"""
 syscalls = kernel_dir / "syscalls.c"
 text = syscalls.read_text()
 needle = "\tlong ret;\n\tsyscall_handler_t handler = (syscall_handler_t)syscall_table[no];"
@@ -72,6 +112,72 @@ if needle in text:
     text = text.replace(needle, replacement, 1)
     syscalls.write_text(text, newline="\n")
     print("Applied native file identity/lifetime inspection service")
-elif replacement not in text:
+elif replacement not in text.replace(mapping_service, "", 1).replace(credential_service,"",1):
     raise SystemExit("Pinned syscall dispatcher differs; refusing speculative file-identity patch")
+
+# An independent description pins the inode without inheriting changes to the
+# guest description's O_APPEND or file position. Reuse the existing host ABI.
+
+if 'MOCO_NATIVE_MAPPING_FILE' not in text:
+    anchor = "\tif (no < 0 || no >= __NR_syscalls)\n\t\treturn -ENOSYS;\n\tsyscall_handler_t handler = (syscall_handler_t)syscall_table[no];"
+    if text.count(anchor) != 1:
+        raise SystemExit('Pinned syscall range guard differs')
+    text = text.replace(anchor, mapping_service + anchor, 1)
+    syscalls.write_text(text, newline="\n")
+    print('Applied independent mapping-file anchor service')
+elif mapping_service not in text:
+    raise SystemExit('Pinned mapping-file service differs')
+
+if 'MOCO_NATIVE_PEERCRED' not in text:
+    text=text.replace('#include <linux/file.h>','#include <linux/file.h>\n#include <net/af_unix.h>\nunsigned long moco_native_pid;',1)
+    anchor='\t/* MOCO_NATIVE_MAPPING_FILE: independent, positioned-I/O mapping anchor. */'
+    assert text.count(anchor)==1
+    # Keep each private service removable for the dispatcher fingerprint above.
+    text=text.replace('\n'+anchor,credential_service+'\n'+anchor,1)
+    syscalls.write_text(text,newline='\n')
+elif credential_service not in text:
+    raise SystemExit('Pinned peer credential service differs')
+
+path=source/'include/net/af_unix.h'
+text=path.read_text()
+if 'moco_peer_pid' not in text:
+    anchor='struct unix_sock {\n'
+    assert text.count(anchor)==1
+    # sk must remain first: append immediately after the first sock member.
+    anchor='\tstruct sock\t\tsk;'
+    assert text.count(anchor)==1
+    text=text.replace(anchor,anchor+'\n#ifdef CONFIG_LKL\n\tunsigned long moco_peer_pid;\n#endif',1)
+    path.write_text(text,newline='\n')
+path=source/'net/unix/af_unix.c'
+text=path.read_text()
+if 'MOCO_NATIVE_PEER_PID' not in text:
+    anchor='static void init_peercred(struct sock *sk)\n{'
+    assert text.count(anchor)==1
+    text=text.replace(anchor,'''#ifdef CONFIG_LKL
+extern unsigned long moco_native_pid;
+#endif
+/* MOCO_NATIVE_PEER_PID: capture at socketpair/connect/listen, like sk_peer_pid. */
+'''+anchor+'''\n#ifdef CONFIG_LKL
+\tunix_sk(sk)->moco_peer_pid = moco_native_pid;
+#endif''',1)
+    anchor='\tsk->sk_peer_pid = get_pid(peersk->sk_peer_pid);'
+    assert text.count(anchor)==1
+    text=text.replace(anchor,anchor+'''\n#ifdef CONFIG_LKL
+\tunix_sk(sk)->moco_peer_pid = unix_sk(peersk)->moco_peer_pid;
+#endif''',1)
+    path.write_text(text,newline='\n')
+
+# memfd_create starts with an empty tiny-shmem file. get_order(0) is not a
+# valid allocation order; an empty file needs no contiguous pages at all.
+ramfs = kernel_dir.parents[2] / 'fs/ramfs/file-nommu.c'
+text = ramfs.read_text()
+needle = '\t/* make various checks */\n\torder = get_order(newsize);'
+replacement = '\t/* MOCO_NATIVE_EMPTY_SHMEM: memfd starts empty. */\n\tif (!newsize)\n\t\treturn 0;\n\n' + needle
+if replacement in text:
+    pass
+elif text.count(needle) == 1:
+    ramfs.write_text(text.replace(needle, replacement, 1), newline='\n')
+    print('Applied empty NOMMU shmem allocation fix')
+else:
+    raise SystemExit('Pinned ramfs allocation checks differ')
 

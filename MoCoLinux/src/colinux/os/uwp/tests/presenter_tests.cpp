@@ -63,6 +63,25 @@ void TestPresenter()
     context->Unmap(staging.Get(), 0);
     presenter.Reset();
     CHECK(SUCCEEDED(presenter.Draw(d2d.Get(), devices, rect, D2D1::Matrix3x2F::Identity())));
+    wchar_t compositorFrame[32768];
+    const auto pathLength=GetEnvironmentVariableW(L"MOCO_COMPOSITOR_FRAME",compositorFrame,32768);
+    if(pathLength) {
+        CHECK(pathLength<32768);
+        FILE* file=nullptr; CHECK(!_wfopen_s(&file,compositorFrame,L"rb") && file);
+        std::vector<std::uint32_t> frame(UserDevices::Width*UserDevices::Height);
+        CHECK(std::fread(frame.data(),4,frame.size(),file)==frame.size());
+        CHECK(std::fgetc(file)==EOF); std::fclose(file);
+        CHECK(devices.WritePixels(0,0,UserDevices::Width,UserDevices::Height,frame.data(),frame.size()*4,UserDevices::Width*4));
+        CHECK(SUCCEEDED(presenter.Draw(d2d.Get(),devices,rect,D2D1::Matrix3x2F::Identity())));
+        context->CopyResource(staging.Get(),texture.Get());
+        CHECK(SUCCEEDED(context->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped)));
+        for(unsigned y=0;y<UserDevices::Height;++y) {
+            auto row=reinterpret_cast<const std::uint32_t*>(static_cast<const unsigned char*>(mapped.pData)+y*mapped.RowPitch);
+            for(unsigned x=0;x<UserDevices::Width;++x) CHECK((row[x]&0xffffffu)==(frame[y*UserDevices::Width+x]&0xffffffu));
+        }
+        context->Unmap(staging.Get(),0);
+        std::puts("PASS: actual libweston composed frame, all RGB pixels through Direct2D/WARP readback");
+    }
     d2d->SetTarget(nullptr);
     std::puts("PASS: Direct2D/WARP BGRA pixel readback, unchanged-frame redraw and presenter recreation");
 }

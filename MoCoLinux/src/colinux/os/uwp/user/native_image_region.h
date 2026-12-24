@@ -64,6 +64,11 @@ public:
     void* Base() const { return reinterpret_cast<void*>(base_); }
     std::size_t Size() const { return size_; }
     std::uint32_t LastError() const { return error_; }
+    bool SealRead(std::uint64_t address,std::uint64_t bytes) {
+        if(address%4096 || !bytes || bytes>UINT64_MAX-4095 || address<base_) return false;
+        const auto rounded=(bytes+4095)&~std::uint64_t(4095);
+        return Check(static_cast<std::size_t>(address-base_),static_cast<std::size_t>(rounded),false) && Protect(static_cast<std::size_t>(address-base_),static_cast<std::size_t>(rounded),Access::Read);
+    }
     void Reset() { cells_.clear(); base_=0; size_=0; access_.clear(); }
     void ReleaseUnused(const Image* const* banks, std::size_t count) {
         for (auto it=cells_.begin();it!=cells_.end();) {

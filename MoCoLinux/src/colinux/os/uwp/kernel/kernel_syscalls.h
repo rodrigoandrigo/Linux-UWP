@@ -41,7 +41,7 @@ public:
     std::unique_ptr<UserSyscallBackend> CloneProcess(std::uint32_t pid, std::int64_t& error, std::uint64_t flags=0) override { return CloneForFork(pid,error,flags); }
     std::unique_ptr<ExecImage> TakeExec() { return std::move(pending_); }
 private:
-    struct DescriptorIdentity {};
+    struct DescriptorIdentity { bool memfd=false; std::uint32_t seals=1; };
     struct EpollWatch {
         std::int32_t slot=-1;
         std::int64_t anchor=-1;

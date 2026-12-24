@@ -11,6 +11,7 @@ struct NativeElfResult {
     std::uint64_t yieldCount = 0;
     std::uint64_t tlsRecoveries = 0;
     std::uint64_t execCount = 0;
+    std::uint64_t vmSnapshotBytes=0, vmPeakSnapshotBytes=0;
     std::uint64_t faultInstruction = 0, faultAddress = 0;
     std::uint64_t faultExpectedFs = 0, faultObservedFs = 0;
     bool execRequested = false;
@@ -18,9 +19,13 @@ struct NativeElfResult {
 };
 struct NativeElfArguments {
     std::vector<std::string> argv{"native-smoke"}, environment;
+    std::uint64_t auxEntry=0,auxPhdr=0;
+    std::uint64_t auxBase=0;
+    std::uint16_t auxPhnum=0;
+    std::string execPath;
 };
 // EXPERIMENTAL, trusted profiled programs only. Cooperative native processes use
-// one dedicated Windows thread with an 8 MiB guest stack. Not a sandbox or Linux kernel. syscallSites must be
+// one dedicated Windows worker with separate committed Linux stacks. Not a sandbox or Linux kernel. syscallSites must be
 // exact instruction addresses from the matching linked image, never a scan.
 NativeElfResult RunTrustedStaticElf(const void* bytes, std::size_t size,
     const std::uint64_t* syscallSites, std::size_t siteCount, UserDevices& devices, UserSyscallBackend* backend = nullptr,
