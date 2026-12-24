@@ -15,6 +15,12 @@ M6 agora tem preparação de pacote assinado autocontido, logs callback/LocalFol
 preflight, driver funcional e coleta por Device Portal:
 [M6-XBOX-ACCEPTANCE.md](M6-XBOX-ACCEPTANCE.md). Isso não estabelece execução
 nem aceitação no console; os critérios de hardware continuam pendentes.
+M9.5 implementa recuperação em nova abertura usando o disco M9 existente, aplicativos, tema e rascunho: [M9.5-SESSION-RECOVERY.md](M9.5-SESSION-RECOVERY.md). A aceitação da recuperação em hardware continua pendente.
+M10 amplia o executor para 64 tarefas e integra inotify/signalfd: [M10-TASKS-NOTIFICATIONS.md](M10-TASKS-NOTIFICATIONS.md). O escalonamento permanece cooperativo e a validação desses novos componentes no Xbox continua pendente.
+M11 integra rede externa por Winsock, IPv4/IPv6, TCP/UDP e resolução DNS da musl pelo host: [M11-EXTERNAL-NETWORK.md](M11-EXTERNAL-NETWORK.md). A execução da rede no Xbox ainda exige coleta de hardware.
+M12 integra reprodução PCM OSS (`/dev/dsp`) ao XAudio2 UWP, fila, prontidão e hooks de suspensão: [M12-UWP-AUDIO.md](M12-UWP-AUDIO.md). ALSA, servidores de áudio e aceitação física no Xbox permanecem pendentes.
+M13 integra a ABI ALSA de reprodução/controle e a libasound compartilhada ao backend UWP existente: [M13-ALSA.md](M13-ALSA.md). A aceitação física no Xbox, captura e servidores de áudio continuam pendentes.
+M14 integra FAT12/16/32, VFAT/MSDOS e NTFS3 no kernel, com imagem de dados adicional em `/mnt/data` e preservação de `/home`: [M14-FAT-NTFS3.md](M14-FAT-NTFS3.md). Mídia física e validação no Xbox permanecem pendentes.
 As lacunas e o diagnóstico abaixo registram o estado anterior às implementações.
 Não houve instalação, registro de pacote, importação de certificado ou teste no Xbox.
 As antigas declarações de escopo em `PORTING.txt` são registros históricos.

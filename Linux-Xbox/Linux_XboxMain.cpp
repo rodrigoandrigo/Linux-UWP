@@ -3,6 +3,7 @@
 #include "Common\DirectXHelper.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/framebuffer_readback.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/display_viewport.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/process_diagnostics.h"
 
 using namespace Linux_Xbox;
 using namespace Windows::Foundation;
@@ -70,6 +71,7 @@ void Linux_XboxMain::StartRenderLoop()
 			if (Render())
 			{
 				m_deviceResources->Present();
+                if(const auto& trace=moco::uwp::SharedProcessDiagnostics()) trace->Presented();
 			}
 		}
 	});
@@ -143,11 +145,13 @@ bool Linux_XboxMain::Render()
 // Notifica os renderizadores de que os recursos do dispositivo precisam ser liberados.
 void Linux_XboxMain::OnDeviceLost()
 {
+    moco::uwp::TraceProcess("graphics.device.lost");
 	m_framebufferPresenter.Reset();
 }
 
 // Notifica os renderizadores de que os recursos do dispositivo agora podem ser recriados.
 void Linux_XboxMain::OnDeviceRestored()
 {
+    moco::uwp::TraceProcess("graphics.device.restored");
 	CreateWindowSizeDependentResources();
 }

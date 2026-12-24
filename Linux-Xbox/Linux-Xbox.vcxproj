@@ -121,7 +121,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -135,7 +135,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -149,7 +149,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -163,7 +163,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -177,7 +177,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -191,7 +191,7 @@
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <PrecompiledHeaderOutputFile>$(IntDir)pch.pch</PrecompiledHeaderOutputFile>
       <AdditionalIncludeDirectories>$(ProjectDir);$(IntermediateOutputPath);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <AdditionalOptions>/bigobj %(AdditionalOptions)</AdditionalOptions>
+      <AdditionalOptions>/bigobj /utf-8 %(AdditionalOptions)</AdditionalOptions>
       <DisableSpecificWarnings>4453;28204</DisableSpecificWarnings>
       <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
@@ -207,6 +207,8 @@
     <None Include="Assets\LinuxM7\*.elf;Assets\LinuxM7\*.so;Assets\LinuxM7\*.moco;Assets\LinuxM7\MUSL-COPYRIGHT"><DeploymentContent>true</DeploymentContent></None>
     <None Include="Assets\LinuxUserspace\busybox.*;Assets\LinuxUserspace\BUSYBOX-LICENSE;Assets\LinuxUserspace\MUSL-COPYRIGHT;Assets\LinuxUserspace\build.json"><DeploymentContent>true</DeploymentContent></None>
     <None Include="Assets\LinuxGraphics\**\*"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="Assets\LinuxAlsa\**\*"><DeploymentContent>true</DeploymentContent></None>
+    <None Include="Assets\LinuxKernel\**\*"><DeploymentContent>true</DeploymentContent></None>
     <None Include="..\MoCoLinux\.native-kernel\musl-shared\lib\libc.so"><Link>Assets\LinuxUserspace\ld-musl-x86_64.so.1</Link><DeploymentContent>true</DeploymentContent></None>
     <None Include="..\MoCoLinux\.native-kernel\musl-shared\lib\libc.so.moco"><Link>Assets\LinuxUserspace\ld-musl-x86_64.so.1.moco</Link><DeploymentContent>true</DeploymentContent></None>
     <None Include="..\MoCoLinux\.native-kernel\musl-shared\COPYRIGHT"><Link>Assets\LinuxUserspace\MUSL-SHARED-COPYRIGHT</Link><DeploymentContent>true</DeploymentContent></None>
@@ -315,6 +317,9 @@
     <ClInclude Include="..\MoCoLinux\src\colinux\os\uwp\kernel\elf_exec.h" />
     <ClInclude Include="..\MoCoLinux\src\colinux\os\uwp\kernel\kernel_syscalls.h" />
     <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\kernel_syscalls.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\host_network.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\host_audio.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\host_alsa.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\kernel_boot.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\lkl_host.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="..\MoCoLinux\src\colinux\os\uwp\kernel\lkl_disk.cpp" Condition="'$(Platform)'=='x64'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -328,6 +333,7 @@
     <ClCompile><DebugInformationFormat>ProgramDatabase</DebugInformationFormat></ClCompile>
   </ItemDefinitionGroup>
   <Target Name="RequireNativeKernel" BeforeTargets="ClCompile" Condition="'$(Platform)'=='x64'">
+    <Error Condition="!Exists('$(ProjectDir)Assets\LinuxAlsa\libasound.so.2.moco')" Text="Prepare ALSA with tools/Build-LinuxAlsa.ps1 before building x64." />
     <Error Condition="!Exists('$(ProjectDir)Assets\LinuxGraphics\moco-desktop-app.moco') Or !Exists('$(ProjectDir)Assets\LinuxGraphics\moco-sessiond.moco')" Text="Prepare the desktop runtime with tools/Build-LinuxDesktop.ps1 before building x64." />
     <Error Condition="!Exists('$(ProjectDir)Assets\LinuxGraphics\moco-wayland.moco')" Text="Prepare the graphics runtime with tools/Build-LinuxCompositor.ps1 before building x64." />
     <Error Condition="!Exists('$(ProjectDir)..\MoCoLinux\.native-kernel\musl-shared\lib\libc.so') Or !Exists('$(ProjectDir)..\MoCoLinux\.native-kernel\musl-shared\lib\libc.so.moco')" Text="Build the profiled musl runtime with Linux-Xbox/tools/Build-LinuxMuslShared.ps1 before building x64." />

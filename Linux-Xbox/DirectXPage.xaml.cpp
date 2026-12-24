@@ -1,9 +1,10 @@
 //
 // DirectXPage.xaml.cpp
-// Implementação da classe DirectXPage.
+// ImplementaÃ§Ã£o da classe DirectXPage.
 //
 
 #include "pch.h"
+#include "../MoCoLinux/src/colinux/os/uwp/kernel/optional_data_volume.h"
 #include "DirectXPage.xaml.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/native_smoke.h"
 #include <sstream>
@@ -52,6 +53,16 @@ void DirectXPage::RequestLinuxProgramTest(Platform::String^ name, bool preserveF
 void DirectXPage::OnToggleTerminal(Object^, RoutedEventArgs^)
 {
     terminalPanel->Visibility = terminalPanel->Visibility == Windows::UI::Xaml::Visibility::Visible ? Windows::UI::Xaml::Visibility::Collapsed : Windows::UI::Xaml::Visibility::Visible;
+}
+void DirectXPage::OnToggleControls(Object^,RoutedEventArgs^) {
+    ResetGuestFocus();const bool visible=controlsPanel->Visibility==Windows::UI::Xaml::Visibility::Visible;
+    controlsPanel->Visibility=visible?Windows::UI::Xaml::Visibility::Collapsed:Windows::UI::Xaml::Visibility::Visible;
+    controlsToggle->Content=visible?L"Mostrar controles":L"Ocultar controles";
+}
+void DirectXPage::EnterInteractiveDesktop() {
+    if(m_controlsHiddenForInteraction)return;
+    m_controlsHiddenForInteraction=true;m_scriptedInput=false;ResetGuestFocus();
+    controlsPanel->Visibility=Windows::UI::Xaml::Visibility::Collapsed;controlsToggle->Content=L"Mostrar controles";
 }
 void DirectXPage::RequestLinuxScriptTest(Platform::String^ script)
 {
@@ -103,6 +114,7 @@ void DirectXPage::RequestQueuedLinuxTest()
 }
 void DirectXPage::OnTerminalSend(Object^, RoutedEventArgs^)
 {
+    m_consoleSendAccepted=false;
     if (!terminalCommand->IsEnabled || !m_main) return;
     const std::wstring text(terminalCommand->Text->Data());
     // UTF-8 console input; command editing remains in the XAML text control.
@@ -110,8 +122,15 @@ void DirectXPage::OnTerminalSend(Object^, RoutedEventArgs^)
     std::string input(static_cast<std::size_t>(count), '\0');
     if (count) WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), &input[0], count, nullptr, nullptr);
     input += '\n';
-    if (input.size() > 255) { terminalOutput->Text += "\nComando excede 254 bytes UTF-8."; return; }
-    if (m_main->GetGuestDevices().FeedConsole(input)) terminalCommand->Text = "";
+    if(input=="session\n" || input=="desktop\n" || input=="wayland\n")m_main->GetGuestDevices().ResetInput();
+    if (input.size() > 255) { terminalOutput->Text += L"\nComando excede 254 bytes UTF-8."; return; }
+    if (moco::uwp::SubmitConsole(m_main->GetGuestDevices(),m_consoleSession,input)) {
+        m_consoleSendAccepted=true;terminalCommand->Text = L"";
+        if(m_consoleSession.requested) {terminalCommand->IsEnabled=false;terminalSend->IsEnabled=false;waylandButton->IsEnabled=false;}
+    } else {
+        m_terminalTranscript+=L"\nComando nÃ£o enviado: sessÃ£o suspensa, entrada encerrada ou fila cheia.\n";
+        terminalOutput->Text=ref new Platform::String(m_terminalTranscript.c_str());
+    }
 }
 void DirectXPage::OnTerminalKeyDown(Object^ sender, Windows::UI::Xaml::Input::KeyRoutedEventArgs^ e)
 {
@@ -121,9 +140,15 @@ void DirectXPage::DrainTerminal()
 {
     const auto output = m_main->GetGuestDevices().TakeConsoleOutput();
     if (output.empty()) return;
-    const int count = MultiByteToWideChar(CP_UTF8, 0, output.data(), static_cast<int>(output.size()), nullptr, 0);
-    std::wstring text(static_cast<std::size_t>(count), L'\0');
-    if (count) MultiByteToWideChar(CP_UTF8, 0, output.data(), static_cast<int>(output.size()), &text[0], count);
+    m_consoleSession.Observe(output);
+    if(!m_terminalValidation) {
+        if(m_consoleSession.ready && !m_consoleSession.desktop)m_controlsHiddenForInteraction=false;
+        waylandButton->IsEnabled=m_consoleSession.CanOpenDesktop();
+        waylandButton->Content=m_consoleSession.desktop?"Desktop aberto":"Abrir desktop";
+        terminalCommand->IsEnabled=!m_consoleSession.desktop && !m_consoleSession.requested;terminalSend->IsEnabled=terminalCommand->IsEnabled;
+        if(m_consoleSession.desktop) acceptanceStatus->Text=L"Desktop ativo. Use o Terminal dentro do desktop; ao sair da sessÃ£o, este console volta a aceitar comandos.";
+    }
+    const auto text=m_consoleDecoder.Feed(output);
     m_terminalTranscript += text;
     if (m_terminalTranscript.size() > 65536) m_terminalTranscript.erase(0, m_terminalTranscript.size() - 65536);
     terminalOutput->Text = ref new Platform::String(m_terminalTranscript.c_str());
@@ -132,6 +157,21 @@ void DirectXPage::DrainTerminal()
 void DirectXPage::OnTerminalTick(Object^, Object^)
 {
     if(m_acceptanceActive) {
+        if(m_lifecycleAcceptance) {
+            const auto state=m_lifecycleAcceptance->State();
+            const auto& trace=moco::uwp::SharedProcessDiagnostics();
+            dashboardDepartureButton->IsEnabled=state.phase=="armed" && trace && !trace->State().current.departure;
+            cancelDashboardButton->IsEnabled=state.functional && state.phase=="armed" && !state.complete;
+            if(state.cancelled) {m_scriptedInput=false;if(!m_dashboardCollectionShown)acceptanceStatus->Text=L"Espera cancelada sem aprovaÃ§Ã£o da M9. Desktop liberado; use mouse e Terminal dentro das janelas.";}
+            if(state.passed)EnterInteractiveDesktop();
+            if(!m_dashboardCollectionShown && !state.cancelled) {
+            if(state.functional && state.phase=="preparing") acceptanceStatus->Text=state.functionalStage=="console"?L"Etapa 1/4: verificando comando e resposta UTF-8 no console...":state.functionalStage=="open-desktop"?L"Etapa 2/4: acionando Abrir desktop...":state.functionalStage=="pty-utf8"?L"Etapa 3/4: verificando UTF-8 no Terminal BusyBox...":L"Etapa 4/4: verificando mouse, foco e liberaÃ§Ã£o de teclas...";
+            else if(state.phase=="armed") acceptanceStatus->Text=trace && trace->State().current.departure?L"Ida registrada. Abra o dashboard; ao voltar, confirme o retorno e colete os arquivos.":L"M9.4 funcional pronta. Prepare a ida ao dashboard ou cancele a espera para usar o desktop.";
+            else if(state.phase=="paused" && m_windowVisible) acceptanceStatus->Text=L"M9.2: checkpoint concluÃ­do; aguardando o hook de retomada. Se permanecer assim apÃ³s voltar, exporte m9-continuity.json, m9-acceptance.json e linux-runtime.jsonl.";
+            else if(state.passed) {acceptanceStatus->Text=L"M9.1 passou: processos/TLS, GPU e entrada preservados. Desktop continua ativo. RelatÃ³rio: m9-acceptance.json.";m_scriptedInput=false;}
+            else if(state.complete) acceptanceStatus->Text=L"M9.1 nÃ£o passou. Consulte m9-acceptance.json e linux-runtime.jsonl. Reinicie o app antes de repetir.";
+            }
+        }
         if(++m_terminalTestTicks%10==0) moco::uwp::diagnostics::Emit("resources","sample usage="+std::to_string(Windows::System::MemoryManager::AppMemoryUsage)+"; limit="+std::to_string(Windows::System::MemoryManager::AppMemoryUsageLimit));
         const auto record=TakeDiagnosticUi();
         if(!record.empty()) {
@@ -181,11 +221,13 @@ void DirectXPage::RequestLinuxSession(bool validation)
 {
     if (!sessionButton->IsEnabled || !m_main) return;
     sessionButton->IsEnabled = false;
+    lifecycleAcceptanceButton->IsEnabled=false;
     acceptancePersistenceButton->IsEnabled = false;
     nativeSmokeButton->IsEnabled = false;
     kernelBootButton->IsEnabled = false;
     diagnosticPanel->Visibility = Windows::UI::Xaml::Visibility::Collapsed;
-    terminalCommand->IsEnabled = true; terminalSend->IsEnabled = true; waylandButton->IsEnabled = true;
+    if(!validation) {acceptanceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;acceptancePersistenceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;lifecycleAcceptanceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;dashboardControls->Visibility=Windows::UI::Xaml::Visibility::Collapsed;}
+    terminalCommand->IsEnabled = true; terminalSend->IsEnabled = true; waylandButton->IsEnabled = false;
     m_terminalValidation = validation;
     m_scriptedInput = validation;
     if (validation) {
@@ -198,7 +240,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
     m_terminalTimer->Interval = Windows::Foundation::TimeSpan{1000000};
     m_terminalTimer->Tick += ref new EventHandler<Object^>(this, &DirectXPage::OnTerminalTick);
     m_terminalTimer->Start();
-    if (!validation) m_main->GetGuestDevices().FeedConsole("uname\ndesktop\n");
+    if (!validation) m_main->GetGuestDevices().FeedConsole("uname\n");
     auto page = this;
     auto dispatcher = Dispatcher;
     ThreadPool::RunAsync(ref new WorkItemHandler([page, dispatcher](IAsyncAction^)
@@ -236,7 +278,9 @@ void DirectXPage::RequestLinuxSession(bool validation)
             moco::uwp::kernel::GraphicsBundle graphics;
             const std::wstring graphicsPath=std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data())+L"\\Assets\\LinuxGraphics";
             const auto graphicsStatus=loaderStatus?loaderStatus:moco::uwp::kernel::LoadHostGraphicsBundle(graphicsPath.c_str(),graphics);
-            if (!loaded && !loaderStatus && !graphicsStatus) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled,&interpreter,&graphics);
+            moco::uwp::kernel::DataVolume data;
+            const bool hasData=!page->m_terminalValidation && moco::uwp::kernel::OptionalDataVolume(local,data);
+            if (!loaded && !loaderStatus && !graphicsStatus) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled,&interpreter,&graphics,hasData?&data:nullptr);
             else if(!loaded && !loaderStatus) { result.status=graphicsStatus; result.terminalStatus=graphicsStatus; report << L"Falha ao validar Wayland: " << graphicsStatus << L"\n"; }
             else if(!loaded) { result.status=loaderStatus; result.terminalStatus=loaderStatus; report << L"Falha ao validar o loader musl: " << loaderStatus << L"\n"; }
             else { result.status = loaded; result.terminalStatus = loaded; report << L"Falha ao validar o userspace Linux empacotado: " << loaded << L"\n"; }
@@ -256,6 +300,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
         }
         report << L"\nSESSION status=" << result.status << L"; terminal=" << result.terminalStatus
                << L"; exit=" << result.terminalExit << L"; syscalls=" << result.terminalSyscalls
+               << L"; data_mount=" << result.dataMount << L"; data_readonly=" << result.dataReadOnly
                << L"; framebuffer=" << validImage << L"; halt=" << result.halt << L"; render=" << render
                << L"; mount=" << result.mount << L"; unmount=" << result.unmount << L"; flush=" << result.diskFlush
                << L"; sync=" << result.diskSync << L"; exec=" << result.execTransitions
@@ -292,7 +337,7 @@ void DirectXPage::OnKernelBootClick(Object^ sender, RoutedEventArgs^ e)
     sessionButton->IsEnabled = false;
     acceptancePersistenceButton->IsEnabled = false;
     kernelBootButton->IsEnabled = false;
-    kernelBootStatus->Text = "Iniciando kernel Linux...";
+    kernelBootStatus->Text = L"Iniciando kernel Linux...";
     auto weak = Platform::WeakReference(this);
     auto dispatcher = Dispatcher;
     ThreadPool::RunAsync(ref new WorkItemHandler([weak, dispatcher](IAsyncAction^)
@@ -342,7 +387,7 @@ void DirectXPage::OnNativeSmokeClick(Object^ sender, RoutedEventArgs^ e)
 {
     if (!nativeSmokeButton->IsEnabled || !m_main) return;
     nativeSmokeButton->IsEnabled = false;
-    nativeSmokeStatus->Text = "Executando ELF de teste...";
+    nativeSmokeStatus->Text = L"Executando ELF de teste...";
     auto weak = Platform::WeakReference(this);
     auto dispatcher = Dispatcher;
     ThreadPool::RunAsync(ref new WorkItemHandler([weak, dispatcher](IAsyncAction^)
@@ -394,8 +439,14 @@ DirectXPage::DirectXPage():
 	m_coreInput(nullptr)
 {
 	InitializeComponent();
+    if(const auto& trace=moco::uwp::SharedProcessDiagnostics()) {
+        const auto state=trace->State();
+        if(state.previousOutcome=="process-restarted-before-resume" || state.previousOutcome=="process-restarted-during-resume")
+            acceptanceStatus->Text=L"M9.2: nova execuÃ§Ã£o apÃ³s checkpoint pendente. A sessÃ£o anterior nÃ£o foi confirmada neste processo. Consulte m9-continuity.json e os arquivos preservados antes de iniciar outro teste.";
+        if(state.previous.departure) acceptanceStatus->Text=L"M9.3: nova abertura apÃ³s uma ida ao dashboard registrada. Confirme o retorno e colete os arquivos antes de iniciar outro teste.";
+    }
 
-	// Registre manipuladores de eventos para o ciclo de vida da página.
+	// Registre manipuladores de eventos para o ciclo de vida da pÃ¡gina.
 	CoreWindow^ window = Window::Current->CoreWindow;
 
 	window->VisibilityChanged +=
@@ -423,7 +474,7 @@ DirectXPage::DirectXPage():
 		ref new SizeChangedEventHandler(this, &DirectXPage::OnSwapChainPanelSizeChanged);
 
 	// Neste ponto, temos acesso ao dispositivo. 
-	// É possível criar recursos dependentes do dispositivo.
+	// Ã‰ possÃ­vel criar recursos dependentes do dispositivo.
 	m_deviceResources = std::make_shared<DX::DeviceResources>();
 	m_deviceResources->SetSwapChainPanel(swapChainPanel);
 
@@ -431,14 +482,15 @@ DirectXPage::DirectXPage():
 	// Registre nosso SwapChainPanel para obter eventos de ponteiro de entrada independentes
 	auto workItemHandler = ref new WorkItemHandler([this] (IAsyncAction ^)
 	{
-		// A CoreIndependentInputSource gerará eventos de ponteiro para os tipos de dispositivo especificados em qualquer thread em que é criada.
+		// A CoreIndependentInputSource gerarÃ¡ eventos de ponteiro para os tipos de dispositivo especificados em qualquer thread em que Ã© criada.
 		m_coreInput = swapChainPanel->CreateCoreIndependentInputSource(
 			Windows::UI::Core::CoreInputDeviceTypes::Mouse |
 			Windows::UI::Core::CoreInputDeviceTypes::Touch |
 			Windows::UI::Core::CoreInputDeviceTypes::Pen
 			);
+        m_coreInput->PointerCursor=ref new CoreCursor(CoreCursorType::Arrow,0);
 
-		// Registre-se para eventos de ponteiros, os quais serão gerados no thread em segundo plano.
+		// Registre-se para eventos de ponteiros, os quais serÃ£o gerados no thread em segundo plano.
 		m_coreInput->PointerPressed += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerPressed);
 		m_coreInput->PointerMoved += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerMoved);
 		m_coreInput->PointerReleased += ref new TypedEventHandler<Object^, PointerEventArgs^>(this, &DirectXPage::OnPointerReleased);
@@ -456,20 +508,23 @@ DirectXPage::DirectXPage():
 
 DirectXPage::~DirectXPage()
 {
-	// Interrompa a renderização e o processamento de eventos em destruição.
+	// Interrompa a renderizaÃ§Ã£o e o processamento de eventos em destruiÃ§Ã£o.
 	m_main->StopRenderLoop();
 	if (m_coreInput != nullptr) m_coreInput->Dispatcher->StopProcessEvents();
 }
 
-// Salva o estado atual do aplicativo para eventos de suspensão e de encerramento.
+// Salva o estado atual do aplicativo para eventos de suspensÃ£o e de encerramento.
 unsigned long long DirectXPage::SaveInternalState(IPropertySet^ state)
 {
     if(!m_main) return 0;
     m_lifecycleSuspended=true;
+    moco::uwp::TraceProcess("suspend.page.enter");
     const auto generation=m_main->GetGuestDevices().SuspendSession();
     try {
-    m_main->StopRenderLoop();
-    {critical_section::scoped_lock lock(m_main->GetCriticalSection());m_deviceResources->Trim();}
+    if(m_lifecycleAcceptance) m_lifecycleAcceptance->Suspending(generation,m_main->GetGuestDevices().lifecycle.State());
+    moco::uwp::TraceProcess("suspend.render.stop.begin");m_main->StopRenderLoop();
+    moco::uwp::TraceProcess("suspend.render.stop.exit");
+    {moco::uwp::TraceProcess("suspend.render.lock.wait");critical_section::scoped_lock lock(m_main->GetCriticalSection());moco::uwp::TraceProcess("suspend.trim.begin");m_deviceResources->Trim();moco::uwp::TraceProcess("suspend.trim.exit");}
     state->Insert("M9Pending",Windows::Foundation::PropertyValue::CreateBoolean(true));
     moco::uwp::diagnostics::Emit("lifecycle","M9 suspend requested generation="+std::to_string(generation));
     return generation;
@@ -477,7 +532,8 @@ unsigned long long DirectXPage::SaveInternalState(IPropertySet^ state)
 }
 void DirectXPage::CancelSuspend(unsigned long long generation)
 {
-    if(m_main && generation) m_main->GetGuestDevices().lifecycle.Resume(generation);
+    if(m_main && generation) m_main->GetGuestDevices().CancelSuspendSession(generation);
+    if(m_lifecycleAcceptance) m_lifecycleAcceptance->Fail("suspend cancelled or exception");
 }
 void DirectXPage::CompleteSuspend(unsigned long long generation,unsigned timeoutMs)
 {
@@ -485,20 +541,33 @@ void DirectXPage::CompleteSuspend(unsigned long long generation,unsigned timeout
     auto& lifecycle=m_main->GetGuestDevices().lifecycle;
     const bool complete=lifecycle.Wait(generation,timeoutMs);const auto state=lifecycle.State();
     const bool paused=complete && state.active && state.phase==moco::uwp::SessionLifecycle::Phase::Paused;
+    if(const auto& trace=moco::uwp::SharedProcessDiagnostics()) trace->Checkpoint(state);
+    if(m_lifecycleAcceptance) {
+        std::uint64_t frame=0;std::vector<std::uint32_t> pixels;
+        if(paused) m_main->GetGuestDevices().Snapshot(frame,pixels);
+        m_lifecycleAcceptance->Checkpoint(generation,state,frame);
+    }
     moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint generation="+std::to_string(generation)+"; active="+std::to_string(state.active)+
         "; paused="+std::to_string(paused)+"; required="+std::to_string(state.required)+"; acknowledged="+std::to_string(state.acknowledged)+"; error="+std::to_string(state.error));
-    if(!complete && generation) {lifecycle.Resume(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint FAILED or cancelled; no pause approval");}
+    if(!complete && generation) {m_main->GetGuestDevices().CancelSuspendSession(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint FAILED or cancelled; no pause approval");}
     moco::uwp::diagnostics::Flush();
 }
 void DirectXPage::LoadInternalState(IPropertySet^ state)
 {
+    moco::uwp::TraceProcess("resume.page.enter");
     if(!m_main) return;
+    moco::uwp::TraceProcess("scheduler.wake.request");
     m_main->GetGuestDevices().ResumeSession();m_lifecycleSuspended=false;
+    moco::uwp::TraceProcess("scheduler.wake.return");
     const auto status=m_main->GetGuestDevices().lifecycle.State();
     moco::uwp::diagnostics::Emit("lifecycle","M9 resumed generation="+std::to_string(status.resumed)+"; active="+std::to_string(status.active)+"; pauses="+std::to_string(status.pauses)+"; resumes="+std::to_string(status.resumes));
-    if(state->HasKey("M9Pending")) state->Remove("M9Pending");
-    {critical_section::scoped_lock lock(m_main->GetCriticalSection());m_deviceResources->ValidateDevice();}
+    moco::uwp::TraceProcess("resume.settings.begin");if(state->HasKey("M9Pending")) state->Remove("M9Pending");moco::uwp::TraceProcess("resume.settings.exit");
+    {moco::uwp::TraceProcess("graphics.lock.wait");critical_section::scoped_lock lock(m_main->GetCriticalSection());moco::uwp::TraceProcess("graphics.validate.begin");m_deviceResources->ValidateDevice();moco::uwp::TraceProcess("graphics.validate.exit");}
+    moco::uwp::TraceProcess("render.start.begin","visible="+std::to_string(m_windowVisible));
     if(m_windowVisible) m_main->StartRenderLoop();
+    moco::uwp::TraceProcess("render.start.exit","visible="+std::to_string(m_windowVisible));
+    if(m_lifecycleAcceptance) m_lifecycleAcceptance->Resuming(m_main->GetGuestDevices().lifecycle.State());
+    moco::uwp::TraceProcess("resume.page.exit");
 }
 
 // Manipuladores de eventos da janela.
@@ -506,6 +575,8 @@ void DirectXPage::LoadInternalState(IPropertySet^ state)
 void DirectXPage::OnVisibilityChanged(CoreWindow^ sender, VisibilityChangedEventArgs^ args)
 {
 	m_windowVisible = args->Visible;
+    moco::uwp::TraceProcess("window.visibility","visible="+std::to_string(m_windowVisible));
+    if(m_windowVisible && m_lifecycleSuspended) moco::uwp::TraceProcess("window.visible.awaiting-resume-hook");
 	if (m_windowVisible && !m_lifecycleSuspended)
 	{
 		m_main->StartRenderLoop();
@@ -523,9 +594,9 @@ void DirectXPage::OnDpiChanged(DisplayInformation^ sender, Object^ args)
 {
 	if (!m_main) return;
 	critical_section::scoped_lock lock(m_main->GetCriticalSection());
-	// Observação: o valor de LogicalDpi recuperado aqui pode não corresponder à DPI efetiva do aplicativo
-	// se ele está sendo escalado para dispositivos de alta resolução. Depois que o DPI é definido em DeviceResources,
-	// você sempre deve recuperá-la usando o método GetDpi.
+	// ObservaÃ§Ã£o: o valor de LogicalDpi recuperado aqui pode nÃ£o corresponder Ã  DPI efetiva do aplicativo
+	// se ele estÃ¡ sendo escalado para dispositivos de alta resoluÃ§Ã£o. Depois que o DPI Ã© definido em DeviceResources,
+	// vocÃª sempre deve recuperÃ¡-la usando o mÃ©todo GetDpi.
 	// Consulte DeviceResources.cpp para obter mais detalhes.
 	m_deviceResources->SetDpi(sender->LogicalDpi);
 	m_main->CreateWindowSizeDependentResources();
@@ -546,7 +617,7 @@ void DirectXPage::OnDisplayContentsInvalidated(DisplayInformation^ sender, Objec
 	m_deviceResources->ValidateDevice();
 }
 
-// Chamado quando você clica no botão da barra de aplicativos.
+// Chamado quando vocÃª clica no botÃ£o da barra de aplicativos.
 void DirectXPage::AppBarButton_Click(Object^ sender, RoutedEventArgs^ e)
 {
 	// Use a barra de aplicativos se ela for apropriada para seu aplicativo. Crie a barra de aplicativos, 
@@ -561,7 +632,7 @@ void DirectXPage::OnPointerPressed(Object^ sender, PointerEventArgs^ e)
 
 void DirectXPage::OnPointerMoved(Object^ sender, PointerEventArgs^ e)
 {
-	// Atualize o código de rastreamento de ponteiro.
+	// Atualize o cÃ³digo de rastreamento de ponteiro.
 	if (m_main != nullptr)
 	{
 		QueueGuestPointer(e, false, false);
@@ -596,17 +667,27 @@ void DirectXPage::OnDisplayHostSizeChanged(Object^ sender, SizeChangedEventArgs^
     (void)sender;(void)e;
 }
 
-void DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool pressed)
+void DirectXPage::ResetGuestFocus() {
+    m_guestKeyboardFocused=false;m_pointerBoundary.Reset();if(m_main)m_main->GetGuestDevices().ResetInput();
+}
+void DirectXPage::OnHostPointerPressed(Object^,Windows::UI::Xaml::Input::PointerRoutedEventArgs^ e) {
+    auto object=dynamic_cast<Windows::UI::Xaml::DependencyObject^>(e->OriginalSource);
+    for(auto parent=object;parent;parent=Windows::UI::Xaml::Media::VisualTreeHelper::GetParent(parent))if(parent==swapChainPanel)return;
+    ResetGuestFocus();
+}
+void DirectXPage::OnHostFocusChanged(Object^,RoutedEventArgs^) {ResetGuestFocus();}
+bool DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool pressed)
 {
-    if (m_scriptedInput) return;
-    if (!m_main) return;
+    if (m_scriptedInput || !m_main) return false;
     critical_section::scoped_lock lock(m_main->GetCriticalSection());
     const auto size = m_deviceResources->GetLogicalSize();
-    if (size.Width <= 0 || size.Height <= 0) return;
+    if (size.Width <= 0 || size.Height <= 0) return false;
     const auto point = e->CurrentPoint;
     int x=0,y=0;
-    if(!moco::uwp::DesktopPointer(size.Width,size.Height,point->Position.X,point->Position.Y,x,y,button && !pressed)) return;
-    m_main->GetGuestDevices().PushInput({
+    bool lost=false;
+    if(!m_pointerBoundary.Map(size.Width,size.Height,point->Position.X,point->Position.Y,x,y,lost)) {if(lost)ResetGuestFocus();return false;}
+    if(button && pressed) {auto page=this;Dispatcher->RunAsync(CoreDispatcherPriority::High,ref new DispatchedHandler([page]{page->m_guestKeyboardFocused=page->Focus(Windows::UI::Xaml::FocusState::Pointer);if(!page->m_guestKeyboardFocused)moco::uwp::TraceProcess("input.page-focus.failed");}));}
+    return m_main->GetGuestDevices().PushInput({
         button ? moco::uwp::HostInput::Kind::PointerButton : moco::uwp::HostInput::Kind::PointerMove,
         static_cast<std::uint32_t>(point->Properties->PointerUpdateKind),
         x,y,pressed });
@@ -614,33 +695,42 @@ void DirectXPage::QueueGuestPointer(PointerEventArgs^ e, bool button, bool press
 void DirectXPage::OnGuestKeyDown(CoreWindow^ sender, KeyEventArgs^ e)
 {
     if(e->VirtualKey==Windows::System::VirtualKey::GamepadB || e->VirtualKey==Windows::System::VirtualKey::GoBack) {e->Handled=true;return;}
+    if(terminalCommand->FocusState!=Windows::UI::Xaml::FocusState::Unfocused)return;
     if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;
     if(e->KeyStatus.WasKeyDown) return;
-    if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
+    if (m_main && !m_scriptedInput && m_guestKeyboardFocused) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
         static_cast<std::uint32_t>(e->VirtualKey), 0, 0, true});
 }
 void DirectXPage::OnGuestActivated(CoreWindow^, WindowActivatedEventArgs^ e)
 {
+    moco::uwp::TraceProcess("window.activation","state="+std::to_string(static_cast<int>(e->WindowActivationState)));
     if(m_main && e->WindowActivationState==CoreWindowActivationState::Deactivated)
-        m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::FocusLost,0,0,0,false});
+        ResetGuestFocus();
 }
 void DirectXPage::OnPointerWheel(Object^, PointerEventArgs^ e)
 {
-    QueueGuestPointer(e,false,false);
-    if(m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Wheel,
+    if(QueueGuestPointer(e,false,false) && m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Wheel,
         static_cast<std::uint32_t>(e->CurrentPoint->Properties->MouseWheelDelta),0,0,false});
 }
 void DirectXPage::OnWaylandClick(Object^, Windows::UI::Xaml::RoutedEventArgs^)
 {
-    if(m_main) {
-        m_main->GetGuestDevices().FeedConsole("session\n");
+    m_desktopRequestAccepted=false;
+    if(m_main && (!m_scriptedInput || m_functionalDispatch) && m_consoleSession.CanOpenDesktop()) {
+        if(!moco::uwp::OpenConsoleDesktop(m_main->GetGuestDevices(),m_consoleSession)) {
+            acceptanceStatus->Text=L"NÃ£o foi possÃ­vel abrir o desktop: entrada indisponÃ­vel. Aguarde a retomada da sessÃ£o.";return;
+        }
+        m_desktopRequestAccepted=true;moco::uwp::TraceProcess("functional.open-desktop.handler","request accepted");waylandButton->IsEnabled=false;
+        terminalCommand->IsEnabled=false;terminalSend->IsEnabled=false;
+        acceptanceStatus->Text=L"Abrindo a sessÃ£o desktop Linux...";
         terminalPanel->Visibility=Windows::UI::Xaml::Visibility::Collapsed;
+        if(!m_functionalDispatch)EnterInteractiveDesktop();
     }
 }
 void DirectXPage::OnGuestKeyUp(CoreWindow^ sender, KeyEventArgs^ e)
 {
     if(e->VirtualKey==Windows::System::VirtualKey::GamepadB || e->VirtualKey==Windows::System::VirtualKey::GoBack) {e->Handled=true;return;}
-    if (m_main && !m_scriptedInput) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
+    if(terminalCommand->FocusState!=Windows::UI::Xaml::FocusState::Unfocused)return;
+    if (m_main && !m_scriptedInput && m_guestKeyboardFocused) m_main->GetGuestDevices().PushInput({moco::uwp::HostInput::Kind::Key,
         static_cast<std::uint32_t>(e->VirtualKey), 0, 0, false});
     if(terminalPanel->Visibility==Windows::UI::Xaml::Visibility::Collapsed && !sessionButton->IsEnabled) e->Handled=true;
 }

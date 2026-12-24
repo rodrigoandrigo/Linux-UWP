@@ -24,5 +24,6 @@ namespace Linux_Xbox
 		void OnResuming(Platform::Object ^sender, Platform::Object ^args);
 		void OnNavigationFailed(Platform::Object ^sender, Windows::UI::Xaml::Navigation::NavigationFailedEventArgs ^e);
 		DirectXPage^ m_directXPage;
+        Windows::System::Threading::ThreadPoolTimer^ m_resumeWatchdog;
 	};
 }

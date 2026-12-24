@@ -10,6 +10,10 @@
 #include "Common\DeviceResources.h"
 #include "Linux_XboxMain.h"
 #include <atomic>
+#include "../MoCoLinux/src/colinux/os/uwp/user/console_session.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/console_commands.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/pointer_boundary.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/lifecycle_acceptance.h"
 
 namespace Linux_Xbox
 {
@@ -24,6 +28,9 @@ namespace Linux_Xbox
 		void RequestKernelBoot();
         void RequestXboxAcceptance(Platform::String^ nonce,bool persistence);
         void RequestM7Probe();
+        void RequestLifecycleAcceptance();
+        void RequestSessionRecovery();
+        void TryAutomaticRecovery();
         void RequestLinuxSession(bool validation);
         void RequestLinuxPersistenceCheck();
         void RequestLinuxProgramTest(Platform::String^ name, bool preserveFiles);
@@ -40,8 +47,26 @@ namespace Linux_Xbox
         void OnAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnAcceptancePersistenceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnM7Click(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnRecoveryClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnLifecycleAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnDashboardDepartureClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnDashboardReturnClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnCancelDashboardClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnHostPointerPressed(Platform::Object^,Windows::UI::Xaml::Input::PointerRoutedEventArgs^);
+        void OnHostFocusChanged(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void ResetGuestFocus();
+        void OnToggleControls(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void EnterInteractiveDesktop();
+        bool m_controlsHiddenForInteraction=false;
+        moco::uwp::PointerBoundary m_pointerBoundary;
+        std::atomic<bool> m_guestKeyboardFocused{false};
+        bool m_functionalDispatch=false,m_consoleSendAccepted=false,m_desktopRequestAccepted=false;
+        moco::uwp::Utf8Stream m_consoleDecoder;
+        moco::uwp::ConsoleSession m_consoleSession;
+        std::shared_ptr<moco::uwp::LifecycleAcceptance> m_lifecycleAcceptance;
         bool TryQueuedXboxAcceptance();
         bool m_acceptanceActive=false;
+        bool m_dashboardCollectionShown=false;
         bool m_lifecycleSuspended=false;
         void OnSessionClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnWaylandClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
@@ -64,7 +89,7 @@ namespace Linux_Xbox
         std::atomic<bool> m_scriptedInput{false};
 		void OnKernelBootClick(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
 		void OnNativeSmokeClick(Platform::Object^ sender, Windows::UI::Xaml::RoutedEventArgs^ e);
-        void QueueGuestPointer(Windows::UI::Core::PointerEventArgs^ e, bool button, bool pressed);
+        bool QueueGuestPointer(Windows::UI::Core::PointerEventArgs^ e, bool button, bool pressed);
         void OnGuestKeyDown(Windows::UI::Core::CoreWindow^ sender, Windows::UI::Core::KeyEventArgs^ e);
         void OnGuestKeyUp(Windows::UI::Core::CoreWindow^ sender, Windows::UI::Core::KeyEventArgs^ e);
 		// Manipulador de eventos de renderização de baixo nível XAML.

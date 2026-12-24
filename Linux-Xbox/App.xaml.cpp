@@ -55,6 +55,7 @@ App::App()
 /// <param name="e">Detalhes sobre a solicitação e o processo de inicialização.</param>
 void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEventArgs^ e)
 {
+    moco::uwp::TraceProcess("activation.launched","previousExecutionState="+std::to_string(static_cast<int>(e->PreviousExecutionState)));
     Windows::UI::ViewManagement::ApplicationView::GetForCurrentView()->SetDesiredBoundsMode(Windows::UI::ViewManagement::ApplicationViewBoundsMode::UseCoreWindow);
 #if _DEBUG
 	if (IsDebuggerPresent())
@@ -96,7 +97,7 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 
 	if (e->PreviousExecutionState == ApplicationExecutionState::Terminated)
 	{
-		m_directXPage->LoadInternalState(ApplicationData::Current->LocalSettings->Values);
+        moco::uwp::TraceProcess("activation.new-instance","terminated previous process; no guest session resumed");
 	}
 	
 	// Verifique se a janela atual está ativa
@@ -105,6 +106,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 	if (e->Arguments == "kernel-boot") m_directXPage->RequestKernelBoot();
     if(e->Arguments=="xbox-acceptance") m_directXPage->RequestXboxAcceptance(nullptr,false);
     if(e->Arguments=="xbox-m7") m_directXPage->RequestM7Probe();
+    if(e->Arguments=="xbox-m95") m_directXPage->RequestSessionRecovery();
+    if(e->Arguments=="xbox-m9") m_directXPage->RequestLifecycleAcceptance();
     if(e->Arguments=="xbox-acceptance-persistence") m_directXPage->RequestXboxAcceptance(nullptr,true);
     if (e->Arguments == "linux-session") m_directXPage->RequestLinuxSession(false);
     if (e->Arguments == "linux-session-test") m_directXPage->RequestLinuxSession(true);
@@ -118,7 +121,7 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
         m_directXPage->RequestLinuxProgramTest(ref new Platform::String(arguments.substr(importPrefix.size()).c_str()), false);
     if (arguments.compare(0, readPrefix.size(), readPrefix) == 0)
         m_directXPage->RequestLinuxProgramTest(ref new Platform::String(arguments.substr(readPrefix.size()).c_str()), true);
-    if (arguments.empty()) m_directXPage->RequestQueuedLinuxTest();
+    if (arguments.empty()) {m_directXPage->RequestQueuedLinuxTest();m_directXPage->TryAutomaticRecovery();}
 }
 /// <summary>
 /// Chamado quando a execução do aplicativo está sendo suspensa.  O estado do aplicativo é salvo
@@ -129,11 +132,12 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 /// <param name="e">Detalhes sobre a solicitação de suspensão.</param>
 void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 {
+    moco::uwp::TraceProcess("suspend.hook.enter");
     ++DiagnosticUi().lifecycle;
     moco::uwp::diagnostics::Emit("lifecycle","suspending");
     (void)sender;
     auto deferral=e->SuspendingOperation->GetDeferral();auto page=m_directXPage;
-    if(!page) {moco::uwp::diagnostics::Flush();deferral->Complete();return;}
+    if(!page) {moco::uwp::TraceProcess("suspend.no-page");moco::uwp::TraceProcess("suspend.deferral.complete.begin");moco::uwp::diagnostics::Flush();deferral->Complete();return;}
     const auto deadline=e->SuspendingOperation->Deadline.UniversalTime;
     unsigned long long generation=0;
     try {
@@ -143,10 +147,11 @@ void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
             const auto remaining=(deadline-static_cast<long long>(ticks.QuadPart))/10000-150;
             const unsigned timeout=remaining<=0?0:static_cast<unsigned>((std::min)(remaining,3000LL));
             try {page->CompleteSuspend(generation,timeout);}
-            catch(...) {page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint worker exception");moco::uwp::diagnostics::Flush();}
+            catch(...) {moco::uwp::TraceProcess("suspend.checkpoint.exception");page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 checkpoint worker exception");moco::uwp::diagnostics::Flush();}
+            moco::uwp::TraceProcess("suspend.deferral.complete.begin");
             deferral->Complete();
         }));
-    } catch(...) {page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 suspend setup failed");moco::uwp::diagnostics::Flush();deferral->Complete();}
+    } catch(...) {moco::uwp::TraceProcess("suspend.setup.exception");page->CancelSuspend(generation);moco::uwp::diagnostics::Emit("lifecycle","M9 suspend setup failed");moco::uwp::diagnostics::Flush();deferral->Complete();}
 }
 
 /// <summary>
@@ -156,12 +161,23 @@ void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 /// <param name="args">Detalhes sobre a solicitação de retomada.</param>
 void App::OnResuming(Object ^sender, Object ^args)
 {
+    // Persist before touching the page, render lock or guest scheduler.
+    moco::uwp::TraceProcess("resume.hook.enter");
+    if(m_resumeWatchdog) m_resumeWatchdog->Cancel();
+    m_resumeWatchdog=Windows::System::Threading::ThreadPoolTimer::CreateTimer(ref new Windows::System::Threading::TimerElapsedHandler([](Windows::System::Threading::ThreadPoolTimer^) {
+        const auto& trace=moco::uwp::SharedProcessDiagnostics();if(trace)trace->Watchdog();
+    }),Windows::Foundation::TimeSpan{80000000});
     ++DiagnosticUi().lifecycle;
     moco::uwp::diagnostics::Emit("lifecycle","resuming");
 	(void) sender; // Parâmetro não usado
 	(void) args; // Parâmetro não usado
 
-	if(m_directXPage) m_directXPage->LoadInternalState(ApplicationData::Current->LocalSettings->Values);
+    try {
+        if(m_directXPage) m_directXPage->LoadInternalState(ApplicationData::Current->LocalSettings->Values);
+        else moco::uwp::TraceProcess("resume.no-page");
+        moco::uwp::TraceProcess("resume.hook.exit");
+    } catch(Platform::Exception^ error) {moco::uwp::TraceProcess("resume.hook.exception","HRESULT="+std::to_string(error->HResult));throw;}
+    catch(...) {moco::uwp::TraceProcess("resume.hook.exception","native exception");throw;}
 }
 
 /// <summary>
