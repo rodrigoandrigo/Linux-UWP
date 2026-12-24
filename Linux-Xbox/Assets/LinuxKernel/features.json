@@ -1,0 +1,25 @@
+{
+  "Schema": "moco-kernel-features-v1",
+  "Milestone": "M14",
+  "RequiredBuiltins": [
+    "64BIT",
+    "BLOCK",
+    "MINIX_FS",
+    "FAT_FS",
+    "MSDOS_FS",
+    "VFAT_FS",
+    "FAT_DEFAULT_UTF8",
+    "NTFS3_FS",
+    "NTFS3_LZX_XPRESS",
+    "NLS",
+    "NLS_CODEPAGE_437",
+    "NLS_ISO8859_1",
+    "NLS_UTF8"
+  ],
+  "KernelObjectSha256": "287C496C35C57E2C12DCB9696C21B6F49E0BAAFD140F567CF384FAE237308D51",
+  "ConfigSha256": "9291BF2D7AFF333BF4FC2F12EE29FA5F796C6816945246F5510F800395E262F4",
+  "SourceLockSha256": "183D4B42B9731623171EC886FE7D0ED40E80E4FFB9CE56A12955415F96516B7A",
+  "Storage": "existing bounded BlockImage transport, home plus data image",
+  "ExternalKernelModules": 0,
+  "FormattersBundled": false
+}

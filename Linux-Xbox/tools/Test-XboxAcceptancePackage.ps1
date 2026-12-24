@@ -1,11 +1,13 @@
 #requires -Version 7.0
-param([Parameter(Mandatory)][string]$PackagePath,[Parameter(Mandatory)][string]$CertificatePath,[string]$OutputDirectory,[switch]$RequireM7,[switch]$RequireM8)
+param([Parameter(Mandatory)][string]$PackagePath,[Parameter(Mandatory)][string]$CertificatePath,[string]$OutputDirectory,[switch]$RequireM7,[switch]$RequireM8,[switch]$RequireAlsa,[switch]$RequireFatNtfs)
 $ErrorActionPreference='Stop'
 $PackagePath=[IO.Path]::GetFullPath($PackagePath)
 if(!$OutputDirectory){$OutputDirectory=Split-Path $PackagePath -Parent}
 New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
 $auditOptions=@();if($RequireM7) {$auditOptions+='--require-m7'}
 if($RequireM8) {$auditOptions+='--require-m8'}
+if($RequireAlsa) {$auditOptions+='--require-alsa'}
+if($RequireFatNtfs) {$auditOptions+='--require-fat-ntfs'}
 & C:\msys64\ucrt64\bin\python.exe (Join-Path $PSScriptRoot 'm6_package_audit.py') $PackagePath @auditOptions --output (Join-Path $OutputDirectory 'package-audit.json') | Out-Host
 if($LASTEXITCODE){throw 'Package payload/blockmap validation failed'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem

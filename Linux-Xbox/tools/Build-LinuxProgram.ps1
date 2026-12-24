@@ -4,6 +4,7 @@ param(
     [string]$OutputDirectory,
     [uint64]$ImageBase = 0x34000000,
     [string[]]$Define = @(),
+    [string[]]$IncludeDirectory = @(),
     [switch]$Libc,
     [string]$LlvmBin = 'C:\Program Files\LLVM\bin'
 )
@@ -30,6 +31,7 @@ if ($Libc) {
         (Join-Path $programs 'musl_syscall_gate.S'))
 } else { $arguments += Join-Path $programs 'terminal_entry.S' }
 $resolvedSources = @($Source | ForEach-Object { (Resolve-Path -LiteralPath $_).Path })
+foreach($directory in $IncludeDirectory) {$arguments += @('-isystem',(Resolve-Path -LiteralPath $directory).Path)}
 $arguments += $resolvedSources
 if ($Libc) { $arguments += @((Join-Path $libcRoot 'lib\libc.a'),(Join-Path $libcRoot 'lib\crtn.o')) }
 $arguments += @('-o',$elf)

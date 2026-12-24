@@ -3,7 +3,7 @@
 """Functional payload, PE import/export and ELF/profile closure checks."""
 import argparse,base64,hashlib,json,struct,zipfile,xml.etree.ElementTree as ET
 from pathlib import Path
-OS=set('kernel32 kernelbase ntdll combase ole32 oleaut32 bcrypt bcryptprimitives advapi32 sechost rpcrt4 user32 gdi32 d2d1 d3d11 dxgi dwrite windowscodecs runtimeobject twinapi.appcore shcore shlwapi shell32 ws2_32 crypt32 normaliz version winmm dcomp dwmapi kernel.appcore ucrtbase msvcrt psapi propsys profapi wintrust'.split())
+OS=set('kernel32 kernelbase ntdll combase ole32 oleaut32 bcrypt bcryptprimitives advapi32 sechost rpcrt4 user32 gdi32 d2d1 d3d11 dxgi dwrite windowscodecs runtimeobject twinapi.appcore shcore shlwapi shell32 ws2_32 xaudio2_9 crypt32 normaliz version winmm dcomp dwmapi kernel.appcore ucrtbase msvcrt psapi propsys profapi wintrust'.split())
 def platform(name):
     n=name.lower();return n.startswith(('api-ms-win-','ext-ms-win-')) or n.removesuffix('.dll') in OS
 def cstr(data,at): return data[at:data.index(b'\0',at)].decode('ascii')
@@ -63,7 +63,7 @@ def elf_needed(data):
     for va,size,off in loads:
         if va<=tags[5]<va+size:return [cstr(data,off+tags[5]-va+n) for n in needed]
     raise ValueError('Missing ELF string table')
-def audit(files,require_m7=False,require_m8=False):
+def audit(files,require_m7=False,require_m8=False,require_alsa=False,require_fat_ntfs=False):
     assert not any(k.lower().endswith(('.pfx','.p12','.key')) for k in files),'Private signing material in payload'
     lower={k.lower():k for k in files};assert len(lower)==len(files),'Case-colliding paths'
     manifest=ET.fromstring(files['AppxManifest.xml']);ns={'p':'http://schemas.microsoft.com/appx/manifest/foundation/windows10'}
@@ -74,7 +74,24 @@ def audit(files,require_m7=False,require_m8=False):
     required+=['Assets/LinuxUserspace/'+n for n in ['busybox.elf','ld-musl-x86_64.so.1']]
     if require_m7:
         required+=['Assets/LinuxM7/'+n for n in ['m7-static.elf','program.elf','libneeded.so','liblate.so','libbroken.so','MUSL-COPYRIGHT']]
+    if require_alsa:required+=['Assets/LinuxAlsa/libasound.so.2','Assets/LinuxAlsa/libasound.so.2.moco','Assets/LinuxAlsa/COPYING','Assets/LinuxAlsa/build.json']
+    if require_fat_ntfs:required+=['Assets/LinuxKernel/config','Assets/LinuxKernel/features.json','Assets/LinuxKernel/source.lock.json','Assets/LinuxKernel/COPYING']
     for path in required:assert path in files,'Missing '+path
+    if require_alsa:
+        manifest=json.loads(files['Assets/LinuxAlsa/build.json'])
+        records={entry['Name']:entry['Sha256'].lower() for entry in manifest['Files']}
+        assert manifest['Version']=='1.2.13','Unexpected packaged ALSA build'
+        for name in ('COPYING','libasound.so.2','libasound.so.2.moco'):
+            assert records.get(name)==hashlib.sha256(files['Assets/LinuxAlsa/'+name]).hexdigest(),'Stale ALSA build manifest: '+name
+        assert b'GNU LESSER GENERAL PUBLIC LICENSE' in files['Assets/LinuxAlsa/COPYING'],'Missing ALSA license text'
+    if require_fat_ntfs:
+        features=json.loads(files['Assets/LinuxKernel/features.json'])
+        config=files['Assets/LinuxKernel/config'].decode('utf-8').splitlines()
+        for name in ('FAT_FS','MSDOS_FS','VFAT_FS','NTFS3_FS','NTFS3_LZX_XPRESS','NLS_CODEPAGE_437','NLS_UTF8'):
+            assert 'CONFIG_'+name+'=y' in config,'Missing built-in filesystem feature '+name
+        assert features['ExternalKernelModules']==0,'External kernel module dependency'
+        assert features['ConfigSha256'].lower()==hashlib.sha256(files['Assets/LinuxKernel/config']).hexdigest(),'Kernel config hash mismatch'
+        assert features['SourceLockSha256'].lower()==hashlib.sha256(files['Assets/LinuxKernel/source.lock.json']).hexdigest(),'Kernel source lock mismatch'
     parsed={k.lower():pe(v) for k,v in files.items() if v[:2]==b'MZ' and k.lower().endswith(('.exe','.dll'))};system=set();local=set()
     for name,(imports,_,forward) in parsed.items():
         for dep in set(imports)|set(forward):
@@ -96,7 +113,7 @@ def audit(files,require_m7=False,require_m8=False):
         for dep in elf_needed(data):assert dep in elf or dep=='libc.so','Missing ELF dependency '+dep
         profiles+=1
     assert len([k for k in files if '/licenses/' in k])>=7,'Missing licenses'
-    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'SoftwareFsSites':fs_sites,'M8ProfilesRequired':require_m8,'Files':len(files)}
+    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'SoftwareFsSites':fs_sites,'M8ProfilesRequired':require_m8,'AlsaRequired':require_alsa,'FatNtfsRequired':require_fat_ntfs,'Files':len(files)}
 def blockmap(files):
     root=ET.fromstring(files['AppxBlockMap.xml']);ns={'b':'http://schemas.microsoft.com/appx/2010/blockmap'};count=0;covered=set()
     for node in root.findall('b:File',ns):
@@ -107,7 +124,7 @@ def blockmap(files):
     assert set(files)-covered<=set(['AppxBlockMap.xml','AppxSignature.p7x','[Content_Types].xml','AppxMetadata/CodeIntegrity.cat']),'Uncovered payload files'
     return count
 if __name__=='__main__':
-    p=argparse.ArgumentParser();p.add_argument('payload');p.add_argument('--output',required=True);p.add_argument('--trim-runtime',action='store_true');p.add_argument('--require-m7',action='store_true');p.add_argument('--require-m8',action='store_true');a=p.parse_args();path=Path(a.payload)
+    p=argparse.ArgumentParser();p.add_argument('payload');p.add_argument('--output',required=True);p.add_argument('--trim-runtime',action='store_true');p.add_argument('--require-m7',action='store_true');p.add_argument('--require-m8',action='store_true');p.add_argument('--require-alsa',action='store_true');p.add_argument('--require-fat-ntfs',action='store_true');a=p.parse_args();path=Path(a.payload)
     if path.is_dir():files={str(f.relative_to(path)).replace('\\','/'):f.read_bytes() for f in path.rglob('*') if f.is_file()}
     else:
         with zipfile.ZipFile(path) as z:
@@ -123,7 +140,7 @@ if __name__=='__main__':
         for name in list(files):
             if '/' not in name and name.lower().endswith('.dll') and name.lower() not in live:
                 target=(path/name).resolve();assert target.parent==path.resolve();target.unlink();del files[name]
-    result=audit(files,a.require_m7,a.require_m8)
+    result=audit(files,a.require_m7,a.require_m8,a.require_alsa,a.require_fat_ntfs)
     result['M7AssetsRequired']=a.require_m7
     if 'AppxBlockMap.xml' in files:result['VerifiedBlockmapFiles']=blockmap(files)
     Path(a.output).write_text(json.dumps(result,indent=2),encoding='utf-8');print(json.dumps(result))

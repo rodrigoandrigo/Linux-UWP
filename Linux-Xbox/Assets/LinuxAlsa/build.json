@@ -1,0 +1,20 @@
+{
+  "Version": "1.2.13",
+  "ArchiveSha256": "8C4FF37553CBE89618E187E4C779F71A9BB2A8B27B91F87ED40987CC9233D8F6",
+  "Source": "https://www.alsa-project.org/files/pub/lib/alsa-lib-1.2.13.tar.bz2",
+  "Configure": "hardware playback/control plugins; no external plugins",
+  "Files": [
+    {
+      "Name": "COPYING",
+      "Sha256": "32434AFCC8666BA060E111D715BFDB6C2D5DD8A35FA4D3AB8AD67D8F850D2F2B"
+    },
+    {
+      "Name": "libasound.so.2",
+      "Sha256": "450AB33AD1F3D9CE22E506A4A2329B0900CC23635256CF3F1DB1B12ECD21CCA2"
+    },
+    {
+      "Name": "libasound.so.2.moco",
+      "Sha256": "5082B20B228658095A7B26150C3F78262287FA2F51C35C4CB8442183B5E49498"
+    }
+  ]
+}

@@ -1,8 +1,11 @@
+param([switch]$NoBuild,[switch]$HostOnly)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
+if(!$NoBuild) {
 & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
+}
 $source = Join-Path $moco 'src\colinux\os\uwp\user\programs\filesystem_test.c'
 $artifact = & (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source $source -Name 'filesystem-test' -Libc
 $image = Join-Path $moco ('.native-kernel\files-' + [Guid]::NewGuid().ToString('N') + '.img')
@@ -18,6 +21,7 @@ foreach ($marker in @('filesystem: stat ABI, directory-relative files, hardlinks
 }
 if ($text.Contains('TEST FAIL')) { throw 'Linux filesystem regression failed.' }
 & (Join-Path $PSScriptRoot 'Test-LinuxHomeImage.ps1') -ImagePath $image
+if($HostOnly) {Write-Output 'PASS: native Linux filesystem regression; no package installation.';return}
 $package = Get-AppxPackage -Name 'cf54bea0-99ed-4294-8b71-0439d05fb5df'
 if (-not $package) { throw 'Register Linux-Xbox to validate filesystem operations inside UWP.' }
 $validationImage = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalState\linux-home-validation.img"
