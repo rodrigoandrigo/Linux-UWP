@@ -19,6 +19,7 @@
 #include "wayland_app.h"
 #include <poll.h>
 struct buffer { struct wl_buffer *object; void *pixels; size_t size; struct app *app; };
+struct frame_context {struct app *app;unsigned revision;};
 static void released(void *data,struct wl_buffer *object)
 {
     struct buffer *b=data; ++b->app->releases; --b->app->buffers; wl_buffer_destroy(object); munmap(b->pixels,b->size); free(b);
@@ -26,8 +27,9 @@ static void released(void *data,struct wl_buffer *object)
 static const struct wl_buffer_listener buffer_listener={released};
 static void frame_done(void *data,struct wl_callback *callback,uint32_t time)
 {
-    (void)time; struct app *a=data; wl_callback_destroy(callback);
+    (void)time;struct frame_context *frame=data;struct app *a=frame->app;const unsigned revision=frame->revision;free(frame);wl_callback_destroy(callback);
     if(++a->frames==1) printf("client-%s: frame callback OK\n",a->name);
+    if(revision)printf("client-%s: frame revision=%u\n",a->name,revision);
 }
 static const struct wl_callback_listener frame_listener={frame_done};
 static void draw(struct app *a)
@@ -53,7 +55,8 @@ static void draw(struct app *a)
     }
 #endif
     ++a->buffers; a->dirty=0;
-    wl_callback_add_listener(wl_surface_frame(a->surface),&frame_listener,a);
+    struct frame_context *frame=calloc(1,sizeof *frame);if(!frame)exit(20);frame->app=a;frame->revision=a->text_revision;
+    wl_callback_add_listener(wl_surface_frame(a->surface),&frame_listener,frame);
     wl_surface_attach(a->surface,b->object,0,0); wl_surface_damage(a->surface,0,0,INT32_MAX,INT32_MAX); wl_surface_commit(a->surface);
 }
 static void surface_configure(void *data,struct xdg_surface *surface,uint32_t serial)

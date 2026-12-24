@@ -13,12 +13,25 @@ struct NativeProcessState {
     std::array<Action, 64> actions{};
     std::shared_ptr<std::array<Action,64>> sharedActions;
     std::shared_ptr<std::uint64_t> groupPending;
+    struct SignalInfo {std::uint32_t pid=0,uid=0;std::int32_t code=0,status=0;};
+    std::array<SignalInfo,64> signalInfo{};
+    std::shared_ptr<std::array<SignalInfo,64>> groupSignalInfo;
+    std::uint32_t uid=0;
     auto& Actions() { return sharedActions ? *sharedActions : actions; }
     const auto& Actions() const { return sharedActions ? *sharedActions : actions; }
     std::uint32_t tgid=0;
     std::uint32_t ProcessId() const { return tgid ? tgid : pid; }
     std::uint64_t AllPending() const { return pending | (groupPending ? *groupPending : 0); }
     void ConsumeSignal(std::uint64_t bit) { if(pending&bit) pending&=~bit; else if(groupPending) *groupPending&=~bit; }
+    void QueueSignal(unsigned signal,std::uint32_t sender,std::uint32_t senderUid,std::int32_t code,bool group=false,std::int32_t status=0) {
+        if(!signal || signal>64)return;
+        auto& queue=group && groupPending?*groupPending:pending;
+        auto& info=group && groupSignalInfo?*groupSignalInfo:signalInfo;
+        const auto bit=Bit(signal);if(!(queue&bit))info[signal-1]={sender,senderUid,code,status};queue|=bit;
+    }
+    SignalInfo PendingInfo(unsigned signal) const {
+        return (pending&Bit(signal)) || !groupSignalInfo?signalInfo[signal-1]:(*groupSignalInfo)[signal-1];
+    }
     std::uint64_t mask = 0, pending = 0, clearTid = 0;
     std::uint32_t pid = 1000;
     std::uint32_t parentPid = 0, groupId=1000, sessionId=1000;
@@ -90,7 +103,7 @@ struct NativeProcessState {
                 (frame.rax == 234 && static_cast<std::uint32_t>(frame.rsi) != pid)) { result = -3; return true; }
             if (signal >= 32 || (signal >= 18 && signal <= 22)) { result = -95; return true; }
             if (signal && (Actions()[signal-1].handler != 1 || (mask & Bit(signal)))) {
-                if(frame.rax==62 && groupPending) *groupPending|=Bit(signal); else pending|=Bit(signal);
+                QueueSignal(signal,ProcessId(),uid,frame.rax==62?0:-6,frame.rax==62);
             }
             result = 0; return true;
         }

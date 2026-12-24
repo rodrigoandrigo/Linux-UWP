@@ -51,7 +51,14 @@ if ($UseGit) {
         throw 'Existing LKL source revision differs from source.lock.json.'
     }
 } else {
-    if (-not (Test-Path -LiteralPath $archive)) {
+    $requiredDrivers = @('drivers\net\loopback.c', 'drivers\net\net_failover.c',
+        'drivers\input\serio\serio.c', 'drivers\hid\hid-generic.c', 'drivers\hwmon\hwmon.c',
+        'arch\x86\include\uapi\asm\unistd.h', 'arch\x86\tools\relocs.c',
+        'fs\signalfd.c', 'fs\notify\inotify\inotify_user.c',
+        'fs\fat\inode.c', 'fs\ntfs3\super.c', 'fs\nls\nls_utf8.c')
+    if ((Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {throw 'Existing LKL source revision differs from source.lock.json.'}
+    $needArchive=!(Test-Path -LiteralPath $marker) -or @($requiredDrivers | Where-Object {!(Test-Path -LiteralPath (Join-Path $source $_))}).Count -gt 0
+    if ($needArchive -and -not (Test-Path -LiteralPath $archive)) {
         $download = "$archive.download"
         try {
             & curl.exe -L --fail --retry 2 --retry-delay 10 --retry-max-time 90 --connect-timeout 15 --max-time 300 "https://codeload.github.com/lkl/linux/tar.gz/$($pin.revision)" -o $download
@@ -64,7 +71,7 @@ if ($UseGit) {
             Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
         }
     }
-    if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.archive_sha256) {
+    if ($needArchive -and (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $pin.archive_sha256) {
         throw 'LKL source archive SHA256 mismatch.'
     }
     if (-not (Test-Path -LiteralPath $marker)) {
@@ -75,9 +82,6 @@ if ($UseGit) {
     } elseif ((Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {
         throw 'Existing LKL source revision differs from source.lock.json.'
     }
-    $requiredDrivers = @('drivers\net\loopback.c', 'drivers\net\net_failover.c',
-        'drivers\input\serio\serio.c', 'drivers\hid\hid-generic.c', 'drivers\hwmon\hwmon.c',
-        'arch\x86\include\uapi\asm\unistd.h', 'arch\x86\tools\relocs.c')
     $missingDrivers = @($requiredDrivers | Where-Object { -not (Test-Path -LiteralPath (Join-Path $source $_)) })
     if ($missingDrivers.Count) {
         # Upgrade older cached subsets without overwriting existing native patches.

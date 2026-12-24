@@ -3,7 +3,9 @@
 #include "lkl_host_api.h"
 #include "lkl_host_ops.h"
 #include "kernel_syscalls.h"
+#include "stat_abi.h"
 #include "../user/native_elf.h"
+#include "../user/diagnostic_log.h"
 #include "../tests/fixtures/kernel_smoke_image.h"
 #include "../user/programs/terminal_image.h"
 #include "../user/programs/argv_test_image.h"
@@ -23,6 +25,18 @@ int64_t Call(int64_t number, int64_t a = 0, int64_t b = 0, int64_t c = 0,
     return lkl_syscall(number, args);
 }
 template<class T> int64_t Pointer(T* pointer) { return reinterpret_cast<int64_t>(pointer); }
+std::int64_t PrepareNetworkFiles() {
+    const char directory[]="/etc";auto error=Call(34,-100,Pointer(directory),0755);if(error && error!=-17)return error;
+    const char* paths[]={"/etc/resolv.conf","/etc/hosts","/etc/services"};
+    const char* data[]={"# UWP system resolver bridge; host DNS configuration is used.\nnameserver 127.0.0.53\noptions timeout:5 attempts:2\n",
+        "127.0.0.1 localhost\n::1 localhost ip6-localhost\n","http 80/tcp\nhttps 443/tcp\ndomain 53/udp\ndomain 53/tcp\n"};
+    for(unsigned i=0;i<3;++i) {
+        const auto fd=Call(56,-100,Pointer(paths[i]),0xc1,0644);if(fd==-17)continue;if(fd<0)return fd;
+        const auto size=std::strlen(data[i]);const auto written=Call(64,fd,Pointer(data[i]),size);const auto close=Call(57,fd);
+        if(written!=static_cast<std::int64_t>(size))return written<0?written:-5;if(close)return close;
+    }
+    return 0;
+}
 bool ProbeForkState()
 {
     UserDevices devices;
@@ -113,7 +127,7 @@ bool ProbeForkState()
 }
 static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath,
     const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr,
-    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr)
+    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr,const DataVolume* dataVolume=nullptr)
 {
     KernelBootResult result;
     if ((install != nullptr) != (programName != nullptr) || (install && !diskPath)) {
@@ -122,6 +136,13 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     static std::atomic<bool> claimed{false};
     if (claimed.exchange(true)) { result.status = -114; result.log = "Restart the app before another kernel boot.\n"; return result; }
     if (diskPath && !OpenKernelDisk(diskPath)) { result.status = -5; result.mount = -5; result.log = "Cannot open the native Linux disk image.\n"; return result; }
+    if(dataVolume) {
+        if(!diskPath || !OpenKernelDataDisk(*dataVolume)) {
+            result.status=result.dataMount=-22;result.log="Cannot open or identify the FAT/NTFS3 data volume.\n";
+            diagnostics::Emit("storage","data volume open/detection rejected; Win32="+std::to_string(GetLastError()));CloseKernelDisk();return result;
+        }
+        result.dataFilesystem=KernelDataFilesystem();result.dataReadOnly=KernelDataReadOnly();
+    }
     result.boot = lkl_init(HostOperations());
     if (!result.boot) result.boot = lkl_start_kernel("mem=64M loglevel=6");
     result.log = TakeKernelLog();
@@ -140,7 +161,22 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     char buffer[sizeof(message)] = {};
     result.read = input < 0 ? input : Call(63, input, Pointer(buffer), sizeof(buffer) - 1);
     if (input >= 0) Call(57, input);
-    const bool valid = !result.uname && !std::strcmp(uts.sysname, "Linux") &&
+    const auto network=PrepareNetworkFiles();
+    const char dsp[]="/dev/dsp",dsp0[]="/dev/dsp0",dspTarget[]="dsp";
+    auto audio=Call(33,-100,Pointer(dsp),0020222,DeviceNumber(14,3));if(audio==-17)audio=0;
+    if(!audio){audio=Call(36,Pointer(dspTarget),-100,Pointer(dsp0));if(audio==-17)audio=0;}
+    const char snd[]="/dev/snd";if(!audio){audio=Call(34,-100,Pointer(snd),0755);if(audio==-17)audio=0;}
+    const char* alsaNodes[]={"/dev/snd/controlC0","/dev/snd/pcmC0D0p"};
+    for(unsigned i=0;i<2 && !audio;++i){audio=Call(33,-100,Pointer(alsaNodes[i]),0020666,DeviceNumber(116,i?16:0));if(audio==-17)audio=0;}
+    for(const auto directory:{"/usr","/usr/share","/usr/share/alsa"})if(!audio){audio=Call(34,-100,Pointer(directory),0755);if(audio==-17)audio=0;}
+    if(!audio) {
+        const char configPath[]="/usr/share/alsa/alsa.conf";
+        const char config[]="pcm.hw { @args [ CARD DEV SUBDEV ] @args.CARD { type integer default 0 } @args.DEV { type integer default 0 } @args.SUBDEV { type integer default -1 } type hw card $CARD device $DEV subdevice $SUBDEV }\n"
+            "pcm.default { type hw card 0 device 0 }\nctl.hw { @args [ CARD ] @args.CARD { type integer default 0 } type hw card $CARD }\nctl.default { type hw card 0 }\n";
+        const auto configFd=Call(56,-100,Pointer(configPath),0x241,0644);
+        if(configFd<0)audio=configFd;else {const auto written=Call(64,configFd,Pointer(config),sizeof(config)-1);audio=Call(57,configFd);if(written!=static_cast<std::int64_t>(sizeof(config)-1))audio=-5;}
+    }
+    const bool valid = !network && !audio && !result.uname && !std::strcmp(uts.sysname, "Linux") &&
         result.written == sizeof(message) - 1 && result.read == sizeof(message) - 1 &&
         !std::memcmp(buffer, message, sizeof(message) - 1);
     if (valid && !terminal) result.forkState = ProbeForkState() ? 0 : -5;
@@ -176,9 +212,19 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         if (!result.mount) result.mount = Call(40, Pointer(device), Pointer(home), Pointer(filesystem), 0, 0);
         if (!result.mount) result.mount = Call(49, Pointer(home));
     }
-    if (install) result.install = valid && !result.elfStatus && result.elfExit == 43 && !result.mount ?
+    bool dataMounted=false;
+    if(dataVolume && !result.mount) {
+        const char dataDevice[]="/dev/mocodata",dataTarget[]="/mnt/data";
+        result.dataMount=Call(33,-100,Pointer(dataDevice),0060600,(static_cast<int64_t>(moco_kernel_moco_disk_major)<<8)|1);
+        for(const auto directory:{"/mnt","/mnt/data"})if(!result.dataMount){result.dataMount=Call(34,-100,Pointer(directory),0755);if(result.dataMount==-17)result.dataMount=0;}
+        const char* options=result.dataFilesystem=="ntfs3"?"iocharset=utf8,windows_names,nocase":result.dataFilesystem=="vfat"?"utf8=1,shortname=mixed,errors=remount-ro":"errors=remount-ro";
+        if(!result.dataMount)result.dataMount=Call(40,Pointer(dataDevice),Pointer(dataTarget),Pointer(result.dataFilesystem.c_str()),6|(result.dataReadOnly?1:0),Pointer(options));
+        dataMounted=!result.dataMount;
+        diagnostics::Emit("storage","data volume mount; filesystem="+result.dataFilesystem+"; readonly="+std::to_string(result.dataReadOnly)+"; status="+std::to_string(result.dataMount));
+    }
+    if (install) result.install = valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount ?
         InstallVfsProgram(programName, *install) : -5;
-    if (terminal && valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.install) {
+    if (terminal && valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount && !result.install) {
         KernelSyscalls backend(terminal);
         const char bin[] = "/bin";
         auto installed = Call(34, -100, Pointer(bin), 0755);
@@ -235,6 +281,11 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
             }
         }
     }
+    if(dataMounted) {
+        Call(49,Pointer(root));Call(81);const char target[]="/mnt/data";
+        result.dataUnmount=Call(39,Pointer(target),0);if(result.dataUnmount==-22 || result.dataUnmount==-2)result.dataUnmount=0;
+        diagnostics::Emit("storage","data volume unmount; status="+std::to_string(result.dataUnmount));
+    }
     if (diskPath && !result.mount) {
         Call(49, Pointer(root));
         result.diskSync = Call(81); // asm-generic sync data and inode metadata before detaching the image
@@ -261,15 +312,15 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         result.elfSyscalls == 13 && result.kernelCalls == 8 &&
         result.elfOutput == "Linux ELF using real Linux VFS\n" &&
         (!terminal || !result.terminalStatus) &&
-        !result.mount && !result.unmount && !result.diskFlush && !result.diskSync && !result.install &&
+        !result.mount && !result.unmount && !result.dataMount && !result.dataUnmount && !result.diskFlush && !result.diskSync && !result.install &&
         (terminal || !result.forkState) ? 0 : -5;
     return result;
 }
 KernelBootResult RunKernelBootProbe() { return RunKernel(nullptr, nullptr); }
-KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics) {
+KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics,const DataVolume* dataVolume) {
     devices.lifecycle.Begin();
     struct EndLifecycle {UserDevices& devices;~EndLifecycle(){devices.lifecycle.End();}} end{devices};
-    return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics);
+    return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics,dataVolume);
 }
 } } }
 

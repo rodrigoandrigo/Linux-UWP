@@ -116,7 +116,7 @@ static void wayland_command(int session) {
     long child=sys(57,0,0,0);
     if(child<0) { error(child); return; }
     if(!child) {
-        char* arguments[]={"/bin/moco-wayland",session?"--session":0,0};
+        char* arguments[]={"/bin/moco-wayland",session?"--session":0,session==2?"--recover":0,0};
         linux_call(59,(long)arguments[0],(long)arguments,(long)environment,0,0);
         sys(60,127,0,0); return;
     }
@@ -217,7 +217,7 @@ int terminal_main(long argc, char** argv, char** envp) {
         char* args=line; while(*args && *args!=' ') ++args;
         if(*args) { *args++=0; while(*args==' ') ++args; }
         if(equal(line,"exit")) { out("Sessao Linux encerrada.\n"); return 0; }
-        if(equal(line,"help")) out("help uname pwd ls [dir] cd dir mkdir dir write arquivo texto cat arquivo echo texto graphics desktop wayland session shell [caminho-BusyBox] exec caminho [args] cp origem destino chmod modo caminho exit\n");
+        if(equal(line,"help")) out("help uname pwd ls [dir] cd dir mkdir dir write arquivo texto cat arquivo echo texto graphics desktop wayland session session-recover shell [caminho-BusyBox] exec caminho [args] cp origem destino chmod modo caminho exit\n");
         else if(equal(line,"uname")) uname_command();
         else if(equal(line,"pwd")) { char path[4096]; long r=sys(79,(long)path,sizeof(path),0); if(r<0) error(r); else { out(path); out("\n"); } }
         else if(equal(line,"ls")) list(args);
@@ -230,6 +230,7 @@ int terminal_main(long argc, char** argv, char** envp) {
         else if(equal(line,"desktop")) desktop();
         else if(equal(line,"wayland")) wayland_command(0);
         else if(equal(line,"session")) wayland_command(1);
+        else if(equal(line,"session-recover")) wayland_command(2);
         else if(equal(line,"shell")) shell_command(args);
         else if(equal(line,"exec")) exec_command(args);
         else if(equal(line,"cp")) copyfile(args);

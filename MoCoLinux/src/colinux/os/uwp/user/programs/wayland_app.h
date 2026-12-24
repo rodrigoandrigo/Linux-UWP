@@ -8,6 +8,7 @@ struct app {
     struct wl_surface *surface; struct xdg_surface *xdg; struct xdg_toplevel *toplevel;
     const char *name; int blue,running,width,height,frames,releases,configured,maximized;
     void *desktop; int px,py,dirty,buffers;
+    unsigned text_revision;
     struct xkb_context *xkb_context; struct xkb_keymap *xkb_keymap; struct xkb_state *xkb_state;
 };
 #ifdef MOCO_DESKTOP_APPS

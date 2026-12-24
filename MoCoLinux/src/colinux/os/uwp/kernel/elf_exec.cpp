@@ -228,6 +228,9 @@ std::int64_t LoadHostGraphicsBundle(const wchar_t* directory, GraphicsBundle& ou
             if(status) return status;
             bundle.emplace_back(destination,std::move(image));
         }
+        std::wstring alsaFile(directory);alsaFile+=L"/../LinuxAlsa/libasound.so.2";
+        ExecImage alsaImage;const auto alsaStatus=LoadHostExecPackage(alsaFile.c_str(),(alsaFile+L".moco").c_str(),alsaImage);
+        if(alsaStatus)return alsaStatus;bundle.emplace_back("/lib/libasound.so.2",std::move(alsaImage));
         output=std::move(bundle); return 0;
     } catch(const std::bad_alloc&) { return -12; }
 }

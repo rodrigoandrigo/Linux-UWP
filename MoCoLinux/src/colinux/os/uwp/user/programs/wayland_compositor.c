@@ -19,6 +19,8 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include "session_checkpoint.h"
+#include "session_store.h"
 
 struct window { struct wl_list link; struct weston_desktop_surface *desktop; struct weston_view *view; int x,y; };
 struct shell {
@@ -32,6 +34,7 @@ struct shell {
     int fb,input,failed,test,children[4],reaped,added,frames,ticks,session,control,restarts,session_started;
     unsigned char keys[256],buttons[3];
     int px,py,drag_x,drag_y,dragging,start_x,start_y,start_width,start_height,edges;
+    int recovery;unsigned recovery_mask;
 };
 struct output_api { int (*present)(void *,int,int,int,void *); void *data; };
 static int log_message(const char *format,va_list args) { return vfprintf(stderr,format,args); }
@@ -138,6 +141,13 @@ static void release_input(struct shell *s,const struct timespec *now)
     if(s->dragging==2 && s->active) weston_desktop_surface_set_resizing(s->active->desktop,false);
     s->dragging=0; notify_pointer_frame(&s->seat);
 }
+static void clear_focus(struct shell *s,const struct timespec *now,const char *reason) {
+    release_input(s,now);
+    if(s->active) {weston_desktop_surface_set_activated(s->active->desktop,false);weston_surface_damage(s->active->view->surface);s->active=NULL;}
+    struct weston_keyboard *keyboard=weston_seat_get_keyboard(&s->seat);if(keyboard)weston_keyboard_set_focus(keyboard,NULL);
+    struct weston_pointer *pointer=weston_seat_get_pointer(&s->seat);if(pointer)weston_pointer_clear_focus(pointer);
+    printf("wayland: focus cleared reason=%s\n",reason);
+}
 #include "desktop_session.h"
 static int tick(void *data)
 {
@@ -145,7 +155,7 @@ static int tick(void *data)
     struct event e; struct timespec now; clock_gettime(CLOCK_MONOTONIC,&now);
     while(read(s->input,&e,sizeof e)==sizeof e) {
         if(e.type==3) { if(e.code==0) s->px=e.value; if(e.code==1) s->py=e.value; }
-        if(e.type==0 && e.code==3) release_input(s,&now);
+        if(e.type==0 && e.code==3) clear_focus(s,&now,"host");
         if(e.type==0 && e.code==0) {
             if(s->dragging==1 && s->active) {
                 struct window *w=s->active; w->x=s->px-s->drag_x; w->y=s->py-s->drag_y;
@@ -163,14 +173,18 @@ static int tick(void *data)
             notify_motion_absolute(&s->seat,&now,s->px,s->py); notify_pointer_frame(&s->seat);
         }
         if(e.type==1 && e.code>=272 && e.code<=274) {
+            if(s->buttons[e.code-272]==!!e.value) {if(!e.value)puts("wayland: unmatched button release ignored");continue;}
             notify_motion_absolute(&s->seat,&now,s->px,s->py);
             struct weston_pointer *p=weston_seat_get_pointer(&s->seat);
             if(e.value && p->focus && weston_surface_is_desktop_surface(p->focus->surface)) activate(s,weston_desktop_surface_get_user_data(weston_surface_get_desktop_surface(p->focus->surface)));
+            else if(e.value && !p->focus)clear_focus(s,&now,"background");
             s->buttons[e.code-272]=!!e.value; notify_button(&s->seat,&now,e.code,e.value?1:0);
             if(!e.value) { if(s->dragging==2 && s->active) weston_desktop_surface_set_resizing(s->active->desktop,false); s->dragging=0; }
         }
         if(e.type==1 && e.code<256) {
             if(e.code==1 && e.value) { quit(s->compositor); break; }
+            if(!s->active) {if(e.value)printf("wayland: key ignored without focus code=%u\n",e.code);continue;}
+            if(s->keys[e.code]==!!e.value)continue;
             s->keys[e.code]=!!e.value; notify_key(&s->seat,&now,e.code,e.value?1:0,STATE_UPDATE_AUTOMATIC);
         }
         if(e.type==2 && e.code==8) {
@@ -188,6 +202,16 @@ int main(int argc,char **argv)
 {
     struct shell s={.fb=-1,.input=-1,.control=-1,.test=argc>1 && !strcmp(argv[1],"--test"),.session=argc>1 && !strcmp(argv[1],"--session")};
     setvbuf(stdout,NULL,_IONBF,0); setvbuf(stderr,NULL,_IONBF,0);
+    s.recovery=s.session && argc>2 && !strcmp(argv[2],"--recover");s.recovery_mask=7;
+    if(s.recovery) {
+        const char *home=getenv("HOME");char path[700],record[128];int result=-1;
+        if(!home) {puts("recovery: session manifest read failed; HOME missing");return 11;}
+        if(home) {snprintf(path,sizeof path,"%s/.local/state/moco/session-checkpoint",home);result=session_read_text(path,record,sizeof record,NULL);}
+        if(result==0 && session_checkpoint_parse(record,&s.recovery_mask)) {puts("recovery: invalid session manifest; preserved disk");return 11;}
+        if(result && (result!=-1 || errno!=ENOENT)) {puts("recovery: session manifest read failed; preserved disk");return 11;}
+        setenv("MOCO_RECOVER_SESSION","1",1);
+        printf("recovery: session apps=%u legacy=%d\n",s.recovery_mask,result==-1);
+    }
     weston_log_set_handler(log_message,log_message);
     if(s.test) setenv("WAYLAND_DEBUG","server",1);
     setenv("XDG_RUNTIME_DIR","/run/user/0",1); setenv("WAYLAND_DISPLAY","wayland-0",1);

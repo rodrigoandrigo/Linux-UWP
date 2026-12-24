@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 from pathlib import Path
-import os,sys,subprocess,json,re
+import os,sys,subprocess,json,re,unicodedata
 root=Path(sys.argv[1]); prefix=root/'.native-kernel/graphics-prefix'
 build=root/'.native-kernel/build-graphics/frontend'; build.mkdir(exist_ok=True)
 sources=root/'.native-kernel/graphics-sources'; programs=Path(__file__).parent
@@ -9,7 +9,21 @@ os.environ['MOCO_GRAPHICS_PREFIX']=str(prefix)
 font=(root/'.native-kernel/lkl-source/lib/fonts/font_8x8.c').read_text(encoding='latin1')
 glyphs=re.findall(r'^\s*(0x[0-9a-fA-F]{2}),',font,re.M)
 assert len(glyphs)==2048
-(build/'desktop_font.h').write_text('/* SPDX-License-Identifier: GPL-2.0; Linux lib/fonts/font_8x8.c */\nstatic const unsigned char desktop_font[2048]={'+','.join(glyphs)+'};\n')
+vga=[int(x,16) for x in glyphs];latin=[]
+for cp in range(256):
+    ch=chr(cp)
+    try:index=ch.encode('cp437')[0];rows=vga[index*8:index*8+8]
+    except UnicodeEncodeError:
+        decomposition=unicodedata.normalize('NFD',ch)
+        if len(decomposition)==2 and ord(decomposition[0])<128:
+            base=ord(decomposition[0]);rows=vga[base*8:base*8+8].copy()
+            accent={'\u0303':(0x36,0x6c),'\u0301':(0x0c,0x18),'\u0300':(0x30,0x18),'\u0302':(0x18,0x24),'\u0308':(0x24,0x00)}.get(decomposition[1],(0,0))
+            rows[0],rows[1]=accent
+        else:rows=vga[ord('?')*8:ord('?')*8+8]
+    latin+=rows
+assert latin[0xe3*8:0xe3*8+8]!=latin[ord('?')*8:ord('?')*8+8]
+assert latin[0xf5*8:0xf5*8+8]!=latin[ord('o')*8:ord('o')*8+8]
+(build/'desktop_font.h').write_text('/* SPDX-License-Identifier: GPL-2.0; derived from Linux lib/fonts/font_8x8.c; Unicode Latin-1 indices */\nstatic const unsigned char desktop_font[2048]={'+','.join(hex(x) for x in latin)+'};\n')
 cc=[sys.executable,str(programs/'graphics_cc.py')]
 keysyms={1:'Escape',14:'BackSpace',15:'Tab',28:'Return',29:'Control_L',42:'Shift_L',54:'Shift_R',56:'Alt_L',57:'space',58:'Caps_Lock',97:'Control_R',100:'Alt_R',102:'Home',103:'Up',104:'Prior',105:'Left',106:'Right',107:'End',108:'Down',109:'Next',110:'Insert',111:'Delete',125:'Super_L',126:'Super_R'}
 for keys,text in [ (range(2,12),'1234567890'),(range(16,26),'qwertyuiop'),(range(30,39),'asdfghjkl'),(range(44,51),'zxcvbnm') ]:

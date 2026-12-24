@@ -1,3 +1,5 @@
+#include "native_task_limits.h"
+#include "diagnostic_log.h"
 #include "native_fs_probe.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "native_elf.h"
@@ -608,7 +610,8 @@ bool FrozenWord(NativeTask& task,Session& session,std::uint64_t top,std::uint64_
 }
 NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration& registration)
 {
-    std::array<std::unique_ptr<NativeTask>,8> tasks;
+    diagnostics::Emit("executor","task_limit="+std::to_string(NativeTaskLimit)+"; fork_snapshot_budget="+std::to_string(NativeSnapshotBudget)+"; scheduling=cooperative");
+    std::array<std::unique_ptr<NativeTask>,NativeTaskLimit> tasks;
     tasks[0]=std::make_unique<NativeTask>();
     tasks[0]->backend=session.backend; tasks[0]->pid=session.process->pid;
     tasks[0]->identity=*session.process;
@@ -624,6 +627,15 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
     auto activeProgram=tasks[0]->program;
     std::size_t current=0;
     std::uint32_t nextPid=session.process->pid+1;
+    auto vmBytes=[](const NativeVm& vm) {
+        std::uint64_t bytes=vm.image.bytes.size()+vm.stack.size();
+        for(const auto& m:vm.mappings.mappings)bytes+=m.region.bytes.size();return bytes;
+    };
+    auto snapshotBytes=[&] {
+        std::uint64_t bytes=0;std::array<const NativeVm*,NativeTaskLimit> seen{};std::size_t count=0;
+        for(const auto& peer:tasks)if(peer && std::find(seen.begin(),seen.begin()+count,peer->vm.get())==seen.begin()+count) {seen[count++]=peer->vm.get();bytes+=vmBytes(*peer->vm);}
+        return bytes;
+    };
     auto save = [&](NativeTask& task) {
         task.context=session.continuation;
         task.waitMaskActive=session.waitMaskActive; task.waitMask=session.waitMask;
@@ -638,7 +650,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         for(const auto& m:task.vm->mappings.mappings) bytes+=m.region.bytes.size();
         session.result.vmSnapshotBytes+=bytes;
         std::uint64_t snapshots=0;
-        std::array<const NativeVm*,8> seen{}; std::size_t count=0;
+        std::array<const NativeVm*,NativeTaskLimit> seen{}; std::size_t count=0;
         for(const auto& peer:tasks) if(peer && std::find(seen.begin(),seen.begin()+count,peer->vm.get())==seen.begin()+count) {
             seen[count++]=peer->vm.get();
             snapshots+=peer->vm->image.bytes.size()+peer->vm->stack.size();
@@ -765,8 +777,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                 for(auto& peer:tasks) if(peer && peer->pid==parentPid && peer->backend) {
                     auto& parent=processOf(*peer);
                     autoReap=parent.Actions()[16].handler==1 || (parent.Actions()[16].flags&2)!=0;
-                    if(parent.groupPending) *parent.groupPending|=NativeProcessState::Bit(17);
-                    else parent.pending|=NativeProcessState::Bit(17);
+                    if(parent.Actions()[16].handler!=1)parent.QueueSignal(17,leader->pid,leader->identity.uid,(code&127)?2:1,true,(code&127)?int(code&127):int((code>>8)&255));
                 }
                 for(auto& peer:tasks) if(peer && peer->vm==vm && (peer.get()!=leader || autoReap)) peer.reset();
                 vm->image={}; vm->mappings={}; vm->stack.clear();
@@ -849,6 +860,8 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                 if (!decoded && !(clone.flags&0x10000) && (session.grouped || processOf(active).pid!=processOf(active).ProcessId())) decoded=-95;
                 std::size_t slot=1;
                 while (slot<tasks.size() && tasks[slot]) ++slot;
+                if(!decoded && !(clone.flags&0x10000) && !NativeSnapshotFits(snapshotBytes(),vmBytes(*active.vm)))decoded=-11;
+                if(!decoded && nextPid>=0x7fffffffU)decoded=-11;
                 std::int64_t error=decoded ? decoded : (slot<tasks.size() ? -38 : -11);
                 if (!decoded && slot<tasks.size() && active.backend) {
                     try {
@@ -954,7 +967,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                 const auto signal=static_cast<std::uint32_t>(session.signalCall==234 ? active.context.Rdx : active.context.Rsi);
                 std::int64_t error=signal>64 ? -22 : -3;
                 if (signal<=64) {
-                    std::array<std::uint32_t,8> delivered{}; std::size_t deliveredCount=0;
+                    std::array<std::uint32_t,NativeTaskLimit> delivered{}; std::size_t deliveredCount=0;
                     for (auto& task : tasks) if (task) {
                         auto& process=processOf(*task);
                         const bool directed=session.signalCall!=62;
@@ -974,7 +987,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                                 if(std::find(delivered.begin(),delivered.begin()+deliveredCount,process.ProcessId())!=delivered.begin()+deliveredCount) continue;
                                 if(process.groupPending) {
                                     delivered[deliveredCount++]=process.ProcessId();
-                                    if(signal && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) *process.groupPending|=NativeProcessState::Bit(signal);
+                                    if(signal && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) process.QueueSignal(signal,processOf(active).ProcessId(),processOf(active).uid,0,true);
                                     continue;
                                 }
                                 bool eligible=false;
@@ -983,7 +996,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                                 if(eligible) continue;
                                 delivered[deliveredCount++]=process.ProcessId();
                             }
-                            if (signal && !task->zombie && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) process.pending|=NativeProcessState::Bit(signal);
+                            if (signal && !task->zombie && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) process.QueueSignal(signal,processOf(active).ProcessId(),processOf(active).uid,session.signalCall==62?0:-6);
                         }
                     }
                 }
@@ -1023,8 +1036,8 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             if (task.suspended && !signal) { blocked=true; continue; }
             if (task.ioBlocked && !signal && !ioReady) { blocked=true; continue; }
             if (!load(task)) { session.result.status=-5; return session.result; }
-            std::array<const NativeRegion::Image*,8> imageBanks{};
-            std::array<const NativeMappings::Image*,8> mapBanks{};
+            std::array<const NativeRegion::Image*,NativeTaskLimit> imageBanks{};
+            std::array<const NativeMappings::Image*,NativeTaskLimit> mapBanks{};
             std::size_t bankCount=0;
             for (const auto& bank : tasks) if (bank && !bank->zombie) {
                 imageBanks[bankCount]=&bank->vm->image; mapBanks[bankCount++]=&bank->vm->mappings;

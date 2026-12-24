@@ -6,15 +6,13 @@
 #include <sys/stat.h>
 #include <signal.h>
 #include <fcntl.h>
+#include "session_checkpoint.h"
+#include "session_store.h"
 static volatile sig_atomic_t running=1;
 static void stop(int sig) { (void)sig; running=0; }
 static int store(const char *path,const char *data)
 {
-    char temporary[600]; if(snprintf(temporary,sizeof temporary,"%s.tmp",path)>=(int)sizeof temporary) return -1;
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600); if(fd<0) return -1;
-    size_t size=strlen(data); ssize_t n=write(fd,data,size); int error=n!=(ssize_t)size || fsync(fd)<0;
-    if(close(fd)<0) error=1; if(!error && rename(temporary,path)==0) return 0;
-    unlink(temporary); return -1;
+    return session_atomic_save(path,data,strlen(data));
 }
 int main(int argc,char **argv)
 {
@@ -46,6 +44,11 @@ int main(int argc,char **argv)
     for(unsigned i=0;i<sizeof dirs/sizeof *dirs;++i) { snprintf(folder,sizeof folder,"%s/%s",home,dirs[i]); if(mkdir(folder,0700) && errno!=EEXIST) return 4; }
     snprintf(config,sizeof config,"%s/.config/moco/session.conf",home); snprintf(journal,sizeof journal,"%s/.local/state/moco/session.log",home);
     snprintf(document,sizeof document,"%s/Documents/note.txt",home); unsigned revision=1;
+    if(getenv("MOCO_RECOVER_SESSION")) {
+        char path[700],data[1024];struct editor_checkpoint checkpoint;
+        snprintf(path,sizeof path,"%s/.local/state/moco/editor-checkpoint",home);
+        if(!session_read_text(path,data,sizeof data,NULL) && !editor_checkpoint_parse(data,home,&checkpoint))snprintf(document,sizeof document,"%s",checkpoint.path);
+    }
     FILE *file=fopen(config,"r"); if(file) { char line[32]; if(fgets(line,sizeof line,file) && !strcmp(line,"light\n")) strcpy(theme,"light"); fclose(file); }
     struct sockaddr_un address; if(session_address(&address)) return 5;
     char lockpath[120]; snprintf(lockpath,sizeof lockpath,"%s.lock",address.sun_path);

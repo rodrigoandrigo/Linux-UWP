@@ -18,11 +18,14 @@ fi
 cd "$build"
 "$source/scripts/config" --disable WERROR --disable KALLSYMS --disable KALLSYMS_ALL \
     --disable PCI --enable NET --enable UNIX --disable INET --disable IPV6 \
-    --disable XFS_FS --disable BTRFS_FS --disable VFAT_FS \
-    --disable NLS --disable BLK_DEV_NVME --disable VIRTIO_NET --disable MODULES \
+    --disable XFS_FS --disable BTRFS_FS --enable FAT_FS --enable MSDOS_FS --enable VFAT_FS \
+    --enable NTFS3_FS --enable NTFS3_LZX_XPRESS --disable NTFS3_64BIT_CLUSTER --disable NTFS3_FS_POSIX_ACL \
+    --enable NLS_CODEPAGE_437 --enable NLS_ISO8859_1 --enable NLS_UTF8 --enable FAT_DEFAULT_UTF8 \
+    --enable NLS --disable BLK_DEV_NVME --disable VIRTIO_NET --disable MODULES \
     --disable DEBUG_INFO --disable DEBUG_INFO_DWARF4 --enable DEBUG_INFO_NONE \
     --enable PRINTK --enable PROC_FS --enable SYSFS --enable MINIX_FS \
-    --enable EVENTFD --enable TIMERFD --enable EPOLL --enable MEMFD_CREATE --enable FILE_LOCKING
+    --enable EVENTFD --enable TIMERFD --enable EPOLL --enable MEMFD_CREATE --enable FILE_LOCKING \
+    --enable INOTIFY_USER --enable SIGNALFD
 make -f "$source/Makefile" ARCH=lkl CC=gcc HOSTCC=gcc olddefconfig
 grep -q '^CONFIG_64BIT=y$' .config
 grep -q '^CONFIG_EVENTFD=y$' .config
@@ -32,6 +35,18 @@ grep -q '^CONFIG_NET=y$' .config
 grep -q '^CONFIG_UNIX=y$' .config
 grep -q '^CONFIG_MEMFD_CREATE=y$' .config
 grep -q '^CONFIG_FILE_LOCKING=y$' .config
+grep -q '^CONFIG_INOTIFY_USER=y$' .config
+grep -q '^CONFIG_SIGNALFD=y$' .config
+grep -q '^CONFIG_FAT_FS=y$' .config
+grep -q '^CONFIG_MSDOS_FS=y$' .config
+grep -q '^CONFIG_VFAT_FS=y$' .config
+grep -q '^CONFIG_NTFS3_FS=y$' .config
+grep -q '^CONFIG_NTFS3_LZX_XPRESS=y$' .config
+grep -q '^CONFIG_NLS=y$' .config
+grep -q '^CONFIG_NLS_CODEPAGE_437=y$' .config
+grep -q '^CONFIG_NLS_ISO8859_1=y$' .config
+grep -q '^CONFIG_NLS_UTF8=y$' .config
+grep -q '^CONFIG_FAT_DEFAULT_UTF8=y$' .config
 grep -q '^CONFIG_OUTPUT_FORMAT="pe-x86-64"$' .config
 make -f "$source/Makefile" ARCH=lkl CC=gcc HOSTCC=gcc \
     KCFLAGS="-fno-asynchronous-unwind-tables -fno-unwind-tables" -j"$jobs"

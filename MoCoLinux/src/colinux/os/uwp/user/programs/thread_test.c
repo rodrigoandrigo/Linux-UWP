@@ -87,7 +87,7 @@ static void *pending_signal(void *arg) {
 }
 int main(int argc,char **argv) {
     process=getpid(); CHECK(syscall(SYS_gettid)==process);
-    pthread_t threads[8];
+    pthread_t threads[64];
     if(argc>1 && !strcmp(argv[1],"pending")) {
         struct sigaction action={0}; action.sa_handler=handler; CHECK(sigaction(SIGUSR1,&action,0)==0);
         sigset_t mask,pending; sigemptyset(&mask); sigaddset(&mask,SIGUSR1);
@@ -167,10 +167,10 @@ int main(int argc,char **argv) {
     for(int i=0;i<2;++i) CHECK(pthread_join(threads[i],0)==0);
     puts("threads: futex requeue, compare failure, invalid counts and destination wake OK");
     go=0;
-    for(int i=0;i<7;++i) CHECK(pthread_create(&threads[i],0,parked,0)==0);
-    CHECK(pthread_create(&threads[7],0,parked,0)==EAGAIN);
+    for(int i=0;i<63;++i) CHECK(pthread_create(&threads[i],0,parked,0)==0);
+    CHECK(pthread_create(&threads[63],0,parked,0)==EAGAIN);
     CHECK(pthread_mutex_lock(&lock)==0); go=1; CHECK(pthread_cond_broadcast(&condition)==0); CHECK(pthread_mutex_unlock(&lock)==0);
-    for(int i=0;i<7;++i) CHECK(pthread_join(threads[i],0)==0);
+    for(int i=0;i<63;++i) CHECK(pthread_join(threads[i],0)==0);
     CHECK(pthread_create(&threads[0],0,short_worker,0)==0 && pthread_join(threads[0],0)==0);
     puts("threads: bounded task exhaustion, failure rollback and recovery OK");
     CHECK(child_signals==0);

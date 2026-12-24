@@ -4,6 +4,7 @@
 #include "stat_abi.h"
 #include "lkl_disk.h"
 #include "../user/diagnostic_log.h"
+#include "../user/process_diagnostics.h"
 #include "../user/user_devices.h"
 #include "../user/native_host.h"
 #include <algorithm>
@@ -12,6 +13,11 @@
 #include <string>
 #include <vector>
 extern "C" int64_t lkl_syscall(int64_t, int64_t*);
+#include "kernel_notifications.h"
+#include "kernel_host_io.h"
+#include "kernel_network.h"
+#include "kernel_alsa.h"
+#include "kernel_audio.h"
 namespace moco { namespace uwp { namespace kernel {
 namespace {
 std::size_t backendCount=0;
@@ -120,6 +126,7 @@ KernelSyscalls::KernelSyscalls(UserDevices* devices) : devices_(devices) {
     fs_->directory = ContextCall(56, -100, reinterpret_cast<std::int64_t>(current), 0x290000); // O_PATH|O_DIRECTORY|O_CLOEXEC
     const auto mask=ContextCall(166,0);
     if (mask>=0) { fs_->mask=static_cast<std::uint32_t>(mask); ContextCall(166,mask); }
+    const auto uid=ContextCall(174);if(uid>=0)process_.uid=static_cast<std::uint32_t>(uid);
     ++backendCount;
 }
 KernelSyscalls::~KernelSyscalls() {
@@ -182,12 +189,13 @@ std::int64_t KernelSyscalls::PinIo(std::int32_t slot,std::int64_t fd) {
 }
 void KernelSyscalls::ReleaseIoPin() {
     if (pinnedFd_>=0) ContextCall(57,pinnedFd_);
-    pinnedFd_=-1; pinnedSlot_=-1; pinnedSyscall_=0; pinnedIdentity_.reset(); pinnedEpoll_.reset();
+    pinnedFd_=-1; pinnedSlot_=-1; pinnedSyscall_=0; pinnedIdentity_.reset(); pinnedEpoll_.reset();networkWait_=false;
 }
 std::int64_t KernelSyscalls::InterruptIo(const X64SyscallFrame& frame,UserAddressSpace& memory,bool& restartable)
 {
     const auto n=frame.rax;
-    restartable=!ioTimer_ && !ioPoll_ && (n==0 || n==1 || n==19 || n==20 || (n>=42 && n<=47) || n==288);
+    restartable=!ioTimer_ && !ioPoll_ && (n==0 || n==1 || n==19 || n==20 || (n>=42 && n<=47) || n==288 || (n==16 && frame.rsi==0x40184150 && pinnedIdentity_ && pinnedIdentity_->alsa));
+    if(networkWait_ && ioDeadline_!=UINT64_MAX)restartable=false;
     std::uint64_t output=0;
     if (ioTimer_ && timerClock_<0) output=n==35 ? frame.rsi : (n==230 ? frame.r10 : 0);
     if (ioPoll_ && n==271 && ioDeadline_!=UINT64_MAX) output=frame.rdx;
@@ -216,10 +224,12 @@ bool KernelSyscalls::TimerReady()
 }
 bool KernelSyscalls::IoReady()
 {
+    if(SyncSignalFiles())return true;
     CleanTransfers();
     CleanEpoll();
     if (!ioPending_) return true;
     if (ioTimer_) return TimerReady();
+    if(networkWait_ && Monotonic100ns()>=ioDeadline_)return true;
     if (ioPoll_ && Monotonic100ns()>=ioDeadline_) return true;
     struct PollFd { std::int32_t fd; std::int16_t events,revents; };
     std::array<PollFd,64> kernel{};
@@ -230,6 +240,13 @@ bool KernelSyscalls::IoReady()
         if (slot<0) continue;
         if (slot>=static_cast<std::int32_t>(files_->descriptors.size()) || IoDescriptor(slot)==-1) return true;
         const auto fd=IoDescriptor(slot);
+        const auto identity=pinnedFd_>=0 && pinnedSlot_==slot?pinnedIdentity_:files_->identities[slot];
+        if(identity && identity->HostIo()) {
+            if((identity->audio || identity->alsa) && interests_[i].events==0x2000) {if(identity->alsa?identity->alsa->Drained():identity->audio->Drained())return true;continue;}
+            if((!ioPoll_ && (identity->alsa?identity->alsa->nonblocking:identity->network?identity->network->nonblocking:identity->audio->nonblocking)) || identity->PollHost(static_cast<std::uint16_t>(interests_[i].events)))return true;continue;
+        }
+        const auto epoll=pinnedFd_>=0 && pinnedSlot_==slot?pinnedEpoll_:files_->epolls[slot];
+        if(epoll && HostEvents(*epoll,nullptr,0,false))return true;
         if (fd>=0) {
             if (!ioPoll_ && (ContextCall(25,fd,3)&0x800)) return true;
             kernel[i].fd=static_cast<std::int32_t>(fd); any=true; continue;
@@ -287,11 +304,13 @@ std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, 
             child->process_.sharedActions=process_.sharedActions;
             if (!process_.groupPending) process_.groupPending=std::make_shared<std::uint64_t>(0);
             child->process_.groupPending=process_.groupPending;
+            if(!process_.groupSignalInfo)process_.groupSignalInfo=std::make_shared<std::array<NativeProcessState::SignalInfo,64>>();
+            child->process_.groupSignalInfo=process_.groupSignalInfo;
             child->process_.tgid=process_.ProcessId();
             child->process_.parentPid=process_.parentPid;
         } else {
             child->process_.membarrierRegistered=std::make_shared<bool>(false);
-            child->process_.actions=process_.Actions(); child->process_.sharedActions.reset(); child->process_.groupPending.reset(); child->process_.tgid=0;
+            child->process_.actions=process_.Actions(); child->process_.sharedActions.reset(); child->process_.groupPending.reset(); child->process_.groupSignalInfo.reset(); child->process_.tgid=0;
         }
         error = 0; return child;
     } catch (const std::bad_alloc&) { error = -12; return nullptr; }
@@ -455,11 +474,15 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
 bool KernelSyscalls::LifecycleReady() const {return devices_ && devices_->lifecycle.Ready();}
 void KernelSyscalls::ServiceLifecycle(UserAddressSpace& memory) {
     if(!devices_ || !devices_->lifecycle.Ready()) return;
+    const auto before=devices_->lifecycle.State();
+    TraceProcess("scheduler.checkpoint.enter","generation="+std::to_string(before.generation));
     devices_->lifecycle.Service([&]()->std::int64_t {
         auto error=memory.FlushFileMappings();if(!error) error=ContextCall(81);
         if(!error && KernelDiskPresent() && !FlushKernelDisk()) error=-5;
         diagnostics::Emit("lifecycle","M9 disk checkpoint; status="+std::to_string(error));diagnostics::Flush();return error;
     });
+    const auto after=devices_->lifecycle.State();
+    TraceProcess(after.resumes>before.resumes?"scheduler.awake":"scheduler.checkpoint.return","generation="+std::to_string(after.generation)+"; resumes="+std::to_string(after.resumes));
 }
 bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memory, std::int64_t& result)
 {
@@ -497,6 +520,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     const bool retryTimer=(frame.rax==35 || frame.rax==230) && retryTimer_ && timerSyscall_==frame.rax;
     if (frame.rax==35 || frame.rax==230) retryTimer_=false;
     ioPending_=false;
+    result=SyncSignalFiles();if(result)return true;
     CleanTransfers();
     CleanEpoll();
     // LKL exposes one host task's fs context here. Reactivate the frontend
@@ -505,6 +529,10 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     if (result) return true;
     const auto previousMask=ContextCall(166,fs_->mask);
     if (previousMask<0) { result=previousMask; return true; }
+    if(Notifications(frame,memory,result))return true;
+    if(Alsa(frame,memory,result))return true;
+    if(Audio(frame,memory,result))return true;
+    if(Network(frame,memory,result))return true;
     if(frame.rax==9 && !(frame.r10&0x20)) {
         constexpr std::uint64_t noReplace=0x100000;
         const auto flags=frame.r10&~noReplace;
@@ -567,6 +595,28 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         }
         return -36;
     };
+    if(frame.rax==137 || frame.rax==138) { // Linux x64 statfs / fstatfs (LP64 LKL layout)
+        std::array<std::int64_t,15> stat{};static_assert(sizeof(stat)==120,"Linux x64 statfs ABI");
+        if(!memory.CopyIn(stat.data(),frame.rsi,sizeof stat) || !memory.CopyOut(frame.rsi,stat.data(),sizeof stat)){result=-14;return true;}
+        if(frame.rax==137){std::string path;result=pathAt(frame.rdi,path);if(!result)result=Call(43,pointer(path.c_str()),pointer(stat.data()));}
+        else {const auto slot=static_cast<std::int32_t>(frame.rdi);result=slot<0 || slot>=64 || files_->descriptors[slot]<0?-9:Call(44,files_->descriptors[slot],pointer(stat.data()));}
+        if(!result && !memory.CopyOut(frame.rsi,stat.data(),sizeof stat))result=-14;return true;
+    }
+    if(frame.rax==162 || frame.rax==306) {
+        result=memory.FlushFileMappings();if(result)return true;
+        if(frame.rax==162)result=ContextCall(81);
+        else {const auto slot=static_cast<std::int32_t>(frame.rdi);result=slot<0 || slot>=64 || files_->descriptors[slot]<0?-9:ContextCall(267,files_->descriptors[slot]);}
+        if(!result && (KernelDiskPresent() || KernelDataDiskPresent()) && !FlushKernelDisk())result=-5;return true;
+    }
+    if(frame.rax==165 || frame.rax==166) {
+        std::string source,target,type,options;
+        if(frame.rax==166){result=pathAt(frame.rdi,target);if(!result)result=ContextCall(39,pointer(target.c_str()),frame.rsi);return true;}
+        result=pathAt(frame.rsi,target);if(!result && frame.rdi)result=pathAt(frame.rdi,source);
+        if(!result && frame.rdx)result=pathAt(frame.rdx,type);if(!result && frame.r8)result=pathAt(frame.r8,options);
+        if(result)return true;
+        if(!type.empty() && type!="minix" && type!="vfat" && type!="msdos" && type!="ntfs3" && type!="tmpfs"){result=-19;return true;}
+        result=Call(40,frame.rdi?pointer(source.c_str()):0,pointer(target.c_str()),frame.rdx?pointer(type.c_str()):0,frame.r10,frame.r8?pointer(options.c_str()):0);return true;
+    }
     if(frame.rax==MapProfiledModuleCall) {
         try {
             std::string path; result=pathAt(frame.rdi,path); if(result) return true;
@@ -809,6 +859,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         // Both x86-64 ABIs use the packed 12-byte Linux epoll_event layout.
         using Event=std::array<unsigned char,12>;
         if (frame.rax==233) {
+            if(HostEpollControl(frame,memory,epoll,result))return true;
             const auto target=static_cast<std::int32_t>(frame.rdx), operation=static_cast<std::int32_t>(frame.rsi);
             if (target<0 || target>=64 || files_->descriptors[target]==-1) { result=-9; return true; }
             if (files_->descriptors[target]<0) { result=-1; return true; } // synthetic devices have no kernel poll file
@@ -816,6 +867,9 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             if (operation<1 || operation>3) { result=-22; return true; }
             Event event{};
             if (operation!=2 && !memory.CopyIn(event.data(),frame.r10,event.size())) { result=-14; return true; }
+            if(operation!=2 && files_->identities[target] && files_->identities[target]->signal) {
+                std::uint32_t requested=0;std::memcpy(&requested,event.data(),4);requested&=0xf0000001U;std::memcpy(event.data(),&requested,4);
+            }
             auto& watches=epoll->watches;
             auto found=std::find_if(watches.begin(),watches.end(),[&](const std::unique_ptr<EpollWatch>& watch) {
                 return watch->slot==target && watch->identity.lock()==files_->identities[target];
@@ -859,10 +913,13 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         const auto duration=seconds>(UINT64_MAX-fraction)/10000000 ? UINT64_MAX : seconds*10000000+fraction;
         const auto deadline=retryPoll ? ioDeadline_ : (duration>UINT64_MAX-started ? UINT64_MAX : started+duration);
         for (;;) {
-            result=Call(22,IoDescriptor(slot),pointer(events.data()),count,0);
+            const auto first=epoll->hostTurn?HostEvents(*epoll,events[0].data(),static_cast<std::size_t>(count),true):0;
+            result=first<count?Call(22,IoDescriptor(slot),pointer(events.data()+first),count-first,0):0;
             if (result<0) return true;
-            if (result>count) { result=-5; return true; }
-            if (result) { if (!memory.CopyOut(frame.rsi,events.data(),static_cast<std::size_t>(result)*sizeof(Event))) result=-14; return true; }
+            if (result>count-first) { result=-5; return true; }
+            result+=first;
+            if(!epoll->hostTurn && result<count)result+=HostEvents(*epoll,events[static_cast<std::size_t>(result)].data(),static_cast<std::size_t>(count-result),true);
+            if (result) {epoll->hostTurn=!epoll->hostTurn;if (!memory.CopyOut(frame.rsi,events.data(),static_cast<std::size_t>(result)*sizeof(Event))) result=-14; return true; }
             const auto now=Monotonic100ns(); if (finite && now>=deadline) return true;
             if (cooperative_) {
                 result=PinIo(slot,IoDescriptor(slot)); if (result) return true;
@@ -1106,7 +1163,14 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
                 if (slot < 0) continue;
                 if (slot >= static_cast<int32_t>(files_->descriptors.size()) || files_->descriptors[slot] == -1) { guest[i].revents = 0x20; continue; }
                 const auto fd = files_->descriptors[slot];
-                if (fd >= 0) { kernel[i].fd = static_cast<int32_t>(fd); hasKernel = true; continue; }
+                const auto identity=files_->identities[slot];
+                if(identity && identity->HostIo()) {guest[i].revents=static_cast<std::int16_t>(identity->PollHost(static_cast<std::uint16_t>(guest[i].events)));continue;}
+                if(files_->epolls[slot] && (guest[i].events&1) && HostEvents(*files_->epolls[slot],nullptr,0,false))guest[i].revents|=1;
+                if (fd >= 0) {
+                    kernel[i].fd=static_cast<int32_t>(fd);
+                    if(files_->identities[slot] && files_->identities[slot]->signal)kernel[i].events&=1;
+                    hasKernel=true;continue;
+                }
                 uint16_t available = 0;
                 if (fd == -3) { PumpInput(); if (!input_->events.empty()) available = 0x41; }
                 else if (fd == -2) { if (*files_->offsets[slot] < UserDevices::Width * 4 * UserDevices::Height) available = 0x104; }
@@ -1290,7 +1354,10 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             }
             if (command == 1) result = files_->closeOnExec[source] ? 1 : 0;
             else if (command == 2) { files_->closeOnExec[source] = (frame.rdx & 1) != 0; result = 0; }
-            else if ((command == 3 || command == 4) && fd >= 0) result = Call(25, fd, command, frame.rdx);
+            else if ((command == 3 || command == 4) && fd >= 0) {
+                result=Call(25,fd,command,frame.rdx);
+                if(command==3 && result>=0 && identity && identity->signal)result&=~3LL;
+            }
             else if (command == 4 && fd == -4 && !(frame.rdx & ~0x800ULL)) { input_->consoleReadNonblocking = (frame.rdx & 0x800) != 0; result = 0; }
             else if (command == 3 && fd == -4) result = input_->consoleReadNonblocking ? 0x800 : 0;
             else if (command == 3) result = fd == -5 || fd == -2 ? 1 : 0x800;
@@ -1340,6 +1407,26 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
                     if (devices_ && path == "/dev/input/event0") {
                         if ((frame.rdx & ~0x88000ULL) != 0 && (frame.rdx & ~0x88000ULL) != 0x800) { result = -95; return true; }
                         files_->descriptors[slot] = -3; result = static_cast<int64_t>(slot); return true;
+                    }
+                    if(devices_ && (path=="/dev/snd/controlC0" || path=="/dev/snd/pcmC0D0p")) {
+                        const bool control=path=="/dev/snd/controlC0";const auto mode=frame.rdx&3;
+                        if((frame.rdx&~0x88803ULL) || (!control && mode!=1 && mode!=2) || mode==3){result=-95;return true;}
+                        std::shared_ptr<HostPcm> stream;
+                        if(!control){stream=HostPcm::Create(devices_->audio,result);if(!stream)return true;}
+                        auto description=std::make_shared<AlsaPcm>(stream);description->nonblocking=(frame.rdx&0x800)!=0;
+                        const auto fd=Call(19,0,0x800);if(fd<0){result=fd;return true;}
+                        files_->identities[slot]->alsa=std::move(description);files_->identities[slot]->audio=std::move(stream);
+                        files_->descriptors[slot]=fd;files_->offsets[slot].reset();result=static_cast<std::int64_t>(slot);
+                        diagnostics::Emit("audio",control?"ALSA control opened":"ALSA playback opened");return true;
+                    }
+                    if (devices_ && (path == "/dev/dsp" || path == "/dev/dsp0")) {
+                        if((frame.rdx&3)!=1 || (frame.rdx&~0x88801ULL)) {result=-95;return true;}
+                        auto stream=HostPcm::Create(devices_->audio,result);if(!stream)return true;
+                        stream->nonblocking=(frame.rdx&0x800)!=0;
+                        const auto fd=Call(19,0,0x800);if(fd<0){result=fd;return true;}
+                        files_->identities[slot]->audio=std::move(stream);files_->descriptors[slot]=fd;
+                        files_->offsets[slot].reset();result=static_cast<std::int64_t>(slot);
+                        diagnostics::Emit("audio","OSS playback open; fd="+std::to_string(slot));return true;
                     }
                     if (devices_ && path == "/dev/fb0") {
                         if ((frame.rdx & ~0x88000ULL) != 1) { result = -95; return true; }

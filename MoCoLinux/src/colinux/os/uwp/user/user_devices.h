@@ -2,6 +2,7 @@
 #pragma once
 #include "user_mmu.h"
 #include "session_lifecycle.h"
+#include "audio_session.h"
 #include <deque>
 #include <mutex>
 #include <string>
@@ -20,9 +21,15 @@ public:
     static constexpr unsigned Width = 1280, Height = 720;
     UserDevices();
     SessionLifecycle lifecycle;
+    std::shared_ptr<AudioSession> audio=std::make_shared<AudioSession>();
     void ResetInput();
-    std::uint64_t SuspendSession() {const auto token=lifecycle.Request();ResetInput();return token;}
-    void ResumeSession() {ResetInput();lifecycle.Resume();}
+    std::uint64_t SuspendSession() {std::lock_guard<std::mutex> lock(lifecycleMutex_);const auto token=lifecycle.Request();audio->Suspend(true);ResetInput();return token;}
+    void ResumeSession() {std::lock_guard<std::mutex> lock(lifecycleMutex_);ResetInput();audio->Suspend(false);lifecycle.Resume();}
+    void CancelSuspendSession(std::uint64_t generation) {
+        std::lock_guard<std::mutex> lock(lifecycleMutex_);
+        if(lifecycle.State().generation!=generation)return;
+        audio->Suspend(false);lifecycle.Resume(generation);
+    }
     std::int64_t ConsoleRead(UserAddressSpace& memory, std::uint64_t address, std::size_t count);
     std::int64_t ConsoleWrite(UserAddressSpace& memory, std::uint64_t address, std::size_t count);
     bool FeedConsole(const std::string& bytes);
@@ -39,6 +46,7 @@ public:
 private:
     static constexpr std::size_t ConsoleLimit = 65536, InputLimit = 1024;
     mutable std::mutex mutex_;
+    std::mutex lifecycleMutex_;
     std::deque<unsigned char> inputBytes_;
     bool inputClosed_ = false;
     std::string output_;

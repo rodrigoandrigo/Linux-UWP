@@ -4,6 +4,9 @@
 #include "session_ipc.h"
 #include "session_lifecycle.h"
 #include "desktop_font.h"
+#include "utf8_text.h"
+#include "session_checkpoint.h"
+#include "session_store.h"
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -16,7 +19,9 @@ struct desktop {
     int mode,light,ticks,master,shell,dirty_doc,cols,rows,cx,cy,escape,params[4],parameter;
     unsigned revision; size_t length,cursor;
     char home[400],directory[600],path[600],status[240],text[TEXT_LIMIT+1],names[64][256];
-    unsigned char is_directory[64],cells[40][120]; int count;
+    unsigned char is_directory[64];uint32_t cells[40][120];int count;
+    unsigned char utf_bytes[4];size_t utf_length;
+    int recovery_checked;unsigned long long checkpoint_generation;
     uint32_t *pixels; struct app *app;
 };
 static struct app *signal_app;
@@ -29,12 +34,40 @@ static int request(struct desktop *d,const char *message,char *reply,size_t size
 }
 static int atomic_save(const char *path,const char *data,size_t size)
 {
-    char temporary[650]; if(snprintf(temporary,sizeof temporary,"%s.moco-tmp",path)>=(int)sizeof temporary) return -1;
-    int fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600); if(fd<0) return -1;
-    size_t done=0; int failed=0;
-    while(done<size) { ssize_t n=write(fd,data+done,size-done); if(n<0 && errno==EINTR) continue; if(n<=0) { failed=1;break; } done+=(size_t)n; }
-    if(fsync(fd)) failed=1; if(close(fd)) failed=1;
-    if(!failed && !rename(temporary,path)) return 0; unlink(temporary);return -1;
+    return session_atomic_save(path,data,size);
+}
+static int checkpoint_editor(struct desktop *d,unsigned long long generation) {
+    char path[700],record[1024];snprintf(path,sizeof path,"%s/.local/state/moco/editor-checkpoint",d->home);
+    if(!checkpoint_path_valid(d->path,d->home))return -1;
+    int n=snprintf(record,sizeof record,"MOCO_EDITOR_V1\n%s\n%llu %u %u %u\n",d->path,generation,(unsigned)d->length,(unsigned)d->cursor,(unsigned)d->dirty_doc);
+    if(n<0 || n>=(int)sizeof record)return -1;
+    if(atomic_save(path,record,(size_t)n))return -1;d->checkpoint_generation=generation;return 0;
+}
+static void recover_document(struct desktop *d) {
+    if(d->recovery_checked || !getenv("MOCO_RECOVER_SESSION"))return;d->recovery_checked=1;
+    char path[700],record[1024];struct editor_checkpoint checkpoint;int legacy=0;
+    snprintf(path,sizeof path,"%s/.local/state/moco/editor-checkpoint",d->home);
+    int result=session_read_text(path,record,sizeof record,NULL);
+    if(result==-1 && errno==ENOENT)legacy=1;
+    else if(result || editor_checkpoint_parse(record,d->home,&checkpoint) || strcmp(checkpoint.path,d->path)) {puts("recovery: editor metadata invalid; saved document preserved");return;}
+    // The first explicit save upgrades legacy recovery metadata too, so an
+    // older recovery.txt cannot replace a subsequently saved document.
+    d->checkpoint_generation=legacy?1:checkpoint.generation;
+    if(!legacy && !checkpoint.dirty) {
+        if(checkpoint.length!=d->length || (checkpoint.cursor<d->length && ((unsigned char)d->text[checkpoint.cursor]&0xc0)==0x80)) {puts("recovery: saved document changed; draft not applied");return;}
+        d->cursor=checkpoint.cursor;++d->app->text_revision;printf("recovery: editor ready saved=%zu draft=0 cursor=%zu legacy=0\n",d->length,d->cursor);return;
+    }
+    char *draft=malloc(TEXT_LIMIT+1);if(!draft) {puts("recovery: editor allocation failed");return;}
+    size_t bytes=0;snprintf(path,sizeof path,"%s/.local/state/moco/recovery.txt",d->home);result=session_read_text(path,draft,TEXT_LIMIT+1,&bytes);
+    if(result==-1 && errno==ENOENT && legacy) {++d->app->text_revision;printf("recovery: editor ready saved=%zu draft=0 cursor=%zu legacy=1\n",d->length,d->cursor);free(draft);return;}
+    if(result || (!legacy && (bytes!=checkpoint.length || (checkpoint.cursor<bytes && ((unsigned char)draft[checkpoint.cursor]&0xc0)==0x80)))) {puts("recovery: draft invalid or missing; saved document preserved");free(draft);return;}
+    FILE *saved=fopen(d->path,"rb");size_t offset=0;char buffer[512];int unchanged=saved!=NULL || (errno==ENOENT && !d->length);
+    while(saved) {size_t n=fread(buffer,1,sizeof buffer,saved);if(offset+n>d->length || memcmp(d->text+offset,buffer,n))unchanged=0;offset+=n;if(n<sizeof buffer) {if(ferror(saved))unchanged=0;break;}}
+    if(saved)fclose(saved);if(offset!=d->length)unchanged=0;
+    if(!unchanged) {puts("recovery: saved document verification failed");free(draft);return;}
+    size_t saved_length=d->length;memcpy(d->text,draft,bytes+1);free(draft);d->length=bytes;d->cursor=legacy?bytes:checkpoint.cursor;d->dirty_doc=1;
+    status(d,"Recovered unsaved draft - Ctrl+S saves; original file preserved");
+    ++d->app->text_revision;printf("recovery: editor ready saved=%zu draft=%zu cursor=%zu legacy=%d\n",saved_length,bytes,d->cursor,legacy);
 }
 static void refresh(struct desktop *d)
 {
@@ -57,19 +90,21 @@ static void open_document(struct desktop *d,const char *path)
     if(failed || n>TEXT_LIMIT || memchr(data,0,n)) { status(d,"Text only: document must be at most 16 KiB, without NUL"); return; }
     memcpy(d->text,data,n); d->text[n]=0;d->length=n;d->cursor=n;snprintf(d->path,sizeof d->path,"%s",path);
     status(d,"Ctrl+S saves; Ctrl+Q closes; printable US keyboard"); printf("editor: opened %s bytes=%zu\n",path,n);
+    recover_document(d);
 }
 static void save_document(struct desktop *d)
 {
     if(!atomic_save(d->path,d->text,d->length)) {
         d->dirty_doc=0;status(d,"Saved to Linux filesystem"); printf("editor: saved %s bytes=%zu\n",d->path,d->length);
+        if(d->checkpoint_generation && checkpoint_editor(d,d->checkpoint_generation))status(d,"Document saved; recovery metadata write failed");
         char reply[SESSION_MESSAGE]; request(d,"NOTIFY Document saved",reply,sizeof reply);
     } else status(d,strerror(errno));
 }
 static void newline(struct desktop *d)
 {
-    d->cx=0; if(++d->cy>=d->rows) { memmove(d->cells[0],d->cells[1],sizeof d->cells[0]*(d->rows-1)); memset(d->cells[d->rows-1],' ',120); d->cy=d->rows-1; }
+    d->cx=0; if(++d->cy>=d->rows) { memmove(d->cells[0],d->cells[1],sizeof d->cells[0]*(d->rows-1));for(int i=0;i<120;++i)d->cells[d->rows-1][i]=' ';d->cy=d->rows-1; }
 }
-static void terminal_byte(struct desktop *d,unsigned char ch)
+static void terminal_character(struct desktop *d,uint32_t ch)
 {
     if(d->escape==1) { d->escape=ch=='['?2:0; memset(d->params,0,sizeof d->params); d->parameter=0; return; }
     if(d->escape==2) {
@@ -78,15 +113,19 @@ static void terminal_byte(struct desktop *d,unsigned char ch)
         int n=d->params[0]?d->params[0]:1;
         if(ch=='H' || ch=='f') { d->cy=d->params[0]?d->params[0]-1:0;d->cx=d->params[1]?d->params[1]-1:0; }
         if(ch=='A') d->cy-=n; if(ch=='B') d->cy+=n; if(ch=='C') d->cx+=n; if(ch=='D') d->cx-=n;
-        if(ch=='J' && (d->params[0]==2 || !d->params[0])) memset(d->cells,' ',sizeof d->cells);
-        if(ch=='K') memset(d->cells[d->cy]+d->cx,' ',d->cols-d->cx);
+        if(ch=='J' && (d->params[0]==2 || !d->params[0])) for(int y=0;y<40;++y)for(int x=0;x<120;++x)d->cells[y][x]=' ';
+        if(ch=='K') for(int x=d->cx;x<d->cols;++x)d->cells[d->cy][x]=' ';
         d->cy=d->cy<0?0:d->cy>=d->rows?d->rows-1:d->cy; d->cx=d->cx<0?0:d->cx>=d->cols?d->cols-1:d->cx;
         d->escape=0;return;
     }
     if(ch==27) { d->escape=1;return; }
     if(ch=='\r') d->cx=0; else if(ch=='\n') newline(d); else if(ch==8 || ch==127) { if(d->cx) --d->cx; }
-    else if(ch=='\t') { do { terminal_byte(d,' '); } while(d->cx%8); }
+    else if(ch=='\t') { do { terminal_character(d,' '); } while(d->cx%8); }
     else if(ch>=32) { d->cells[d->cy][d->cx++]=ch; if(d->cx>=d->cols) newline(d); }
+}
+static void terminal_byte(struct desktop *d,unsigned char ch) {
+    d->utf_bytes[d->utf_length++]=ch;
+    while(d->utf_length) {uint32_t cp=0;size_t n=moco_utf8_decode(d->utf_bytes,d->utf_length,&cp);if(!n)break;terminal_character(d,cp);d->utf_length-=n;memmove(d->utf_bytes,d->utf_bytes+n,d->utf_length);}
 }
 static int start_terminal(struct desktop *d)
 {
@@ -102,7 +141,7 @@ static int start_terminal(struct desktop *d)
         execl("/bin/busybox","sh","-i",NULL);_exit(127);
     }
     close(slave);if(child<0) { close(master);return -1; }
-    d->master=master;d->shell=child;memset(d->cells,' ',sizeof d->cells);printf("terminal: BusyBox PTY started pid=%d\n",child);return 0;
+    d->master=master;d->shell=child;for(int y=0;y<40;++y)for(int x=0;x<120;++x)d->cells[y][x]=' ';printf("terminal: BusyBox PTY started pid=%d\n",child);return 0;
 }
 int desktop_init(struct app *a)
 {
@@ -119,7 +158,7 @@ static void rectangle(struct desktop *d,int x,int y,int w,int h,uint32_t color)
 }
 static void text(struct desktop *d,int x,int y,const char *s,uint32_t color)
 {
-    int left=x;for(;*s;++s) { unsigned char c=*s;if(c=='\n') { x=left;y+=16;continue; } if(x+8>d->app->width-12) {x=left;y+=16;} if(y+14>d->app->height) break;
+    int left=x;size_t remaining=strlen(s);while(remaining) {uint32_t cp=0;size_t n=moco_utf8_decode((const unsigned char*)s,remaining,&cp);if(!n)break;s+=n;remaining-=n;unsigned c=cp<256?cp:'?';if(c=='\n') { x=left;y+=16;continue; } if(x+8>d->app->width-12) {x=left;y+=16;} if(y+14>d->app->height) break;
         for(int row=0;row<8;++row) for(int col=0;col<8;++col) if(desktop_font[c*8+row]&(128>>col)) rectangle(d,x+col,y+row*2,1,2,color); x+=8;
     }
 }
@@ -136,20 +175,25 @@ void desktop_paint(struct app *a,uint32_t *pixels)
         text(d,12,40,d->path,fg);
         int cols=(a->width-24)/8,rows=(a->height-110)/16;cols=cols<1?1:cols;rows=rows<1?1:rows;
         int x=0,y=0;size_t start=0;
-        for(size_t i=0;i<d->cursor;++i) {if(d->text[i]=='\n' || ++x>=cols) {x=0;++y;} }
+        for(size_t i=0;i<d->cursor;) {uint32_t cp=0;size_t n=moco_utf8_decode((const unsigned char*)d->text+i,d->cursor-i,&cp);if(!n)break;i+=n;if(cp=='\n' || ++x>=cols) {x=0;++y;} }
         int skip=y>=rows?y-rows+1:0;x=0;y=0;
-        while(skip>0 && start<d->length) {if(d->text[start]=='\n' || ++x>=cols) {x=0;--skip;}++start;}
+        while(skip>0 && start<d->length) {uint32_t cp=0;size_t n=moco_utf8_decode((const unsigned char*)d->text+start,d->length-start,&cp);if(!n)break;start+=n;if(cp=='\n' || ++x>=cols) {x=0;--skip;}}
         text(d,12,70,d->text+start,fg);x=0;y=0;
-        for(size_t i=start;i<d->cursor;++i) {if(d->text[i]=='\n' || ++x>=cols) {x=0;++y;} }
-        rectangle(d,12+x*8,70+y*16,1,14,0xff45ba93);
+        for(size_t i=start;i<d->cursor;) {uint32_t cp=0;size_t n=moco_utf8_decode((const unsigned char*)d->text+i,d->cursor-i,&cp);if(!n)break;i+=n;if(cp=='\n' || ++x>=cols) {x=0;++y;} }
+        rectangle(d,12+x*8,70+y*16,1,14,d->light?0xff075a46:0xff62e5b9);
     }
     else {
         int cols=(a->width-24)/8,rows=(a->height-68)/16;cols=cols<2?2:cols>120?120:cols;rows=rows<2?2:rows>40?40:rows;
         if(cols!=d->cols || rows!=d->rows) {d->cols=cols;d->rows=rows;d->cx=d->cx>=cols?cols-1:d->cx;d->cy=d->cy>=rows?rows-1:d->cy;struct {unsigned short r,c,x,y;} size={rows,cols,0,0};ioctl(d->master,0x5414,&size);}
-        for(int y=0;y<d->rows;++y) {char line[121];memcpy(line,d->cells[y],d->cols);line[d->cols]=0;text(d,12,40+y*16,line,fg);}
-        rectangle(d,12+d->cx*8,54+d->cy*16,8,2,0xff64d9b2);
+        for(int y=0;y<d->rows;++y) for(int x=0;x<d->cols;++x) {unsigned c=d->cells[y][x]<256?d->cells[y][x]:'?';for(int row=0;row<8;++row)for(int col=0;col<8;++col)if(desktop_font[c*8+row]&(128>>col))rectangle(d,12+x*8+col,40+y*16+row*2,1,2,fg);}
+        rectangle(d,12+d->cx*8,54+d->cy*16,8,2,d->light?0xff075a46:0xff62e5b9);
     }
     rectangle(d,0,a->height-26,a->width,26,d->light?0xffd3e1eb:0xff0d1725);text(d,10,a->height-23,d->status,fg);
+    if(d->mode==2) {
+        uint32_t border=d->light?0xff234563:0xff89b5de;
+        rectangle(d,0,0,a->width,2,border);rectangle(d,0,a->height-2,a->width,2,border);rectangle(d,0,0,2,a->height,border);rectangle(d,a->width-2,0,2,a->height,border);
+        rectangle(d,8,36,a->width-16,1,border);rectangle(d,8,a->height-32,a->width-16,1,border);rectangle(d,8,36,1,a->height-68,border);rectangle(d,a->width-9,36,1,a->height-68,border);
+    }
 }
 void desktop_key(struct app *a,uint32_t code,uint32_t state)
 {
@@ -215,18 +259,19 @@ void desktop_idle(struct app *a)
             if(atomic_save(path,d->text,d->length)) error=errno?-errno:-EIO;
             else printf("editor: lifecycle recovery bytes=%zu generation=%ld\n",d->length,generation);
         }
+        if(d->mode==1 && !error && checkpoint_editor(d,(unsigned long long)generation))error=-EIO;
         lifecycle_ack(role,generation,error);
     }
     if(lifecycle_resumed(role)) a->dirty=1;
     if(d->mode==2 && d->master>=0) {
-        char bytes[2048];ssize_t n;while((n=read(d->master,bytes,sizeof bytes-1))>0) {for(ssize_t i=0;i<n;++i) terminal_byte(d,(unsigned char)bytes[i]);bytes[n]=0;printf("terminal: PTY %s\n",bytes);a->dirty=1;}
+        char bytes[2048];ssize_t n;while((n=read(d->master,bytes,sizeof bytes-1))>0) {for(ssize_t i=0;i<n;++i) terminal_byte(d,(unsigned char)bytes[i]);bytes[n]=0;printf("terminal: PTY %s\n",bytes);printf("terminal: PTY revision=%u\n",++a->text_revision);a->dirty=1;}
         int result=waitpid(d->shell,NULL,WNOHANG);if(result==d->shell) {d->shell=0;a->running=0;}
     }
     if(++d->ticks%5==1) {
         char reply[SESSION_MESSAGE],theme[8],path[600];unsigned revision;
         if(!request(d,"GET",reply,sizeof reply) && sscanf(reply,"OK %7s %u %599[^\n]",theme,&revision,path)==3) {
             int light=!strcmp(theme,"light");if(light!=d->light) {d->light=light;a->dirty=1;printf("%s: theme %s\n",a->name,theme);}
-            if(d->mode==1 && (revision!=d->revision || strcmp(d->path,path))) {open_document(d,path);if(!d->dirty_doc) d->revision=revision;}
+            if(d->mode==1 && (revision!=d->revision || strcmp(d->path,path))) {open_document(d,path);if(!strcmp(d->path,path))d->revision=revision;}
         }
     }
 }

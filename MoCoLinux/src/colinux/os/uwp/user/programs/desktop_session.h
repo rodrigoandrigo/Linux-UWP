@@ -28,13 +28,19 @@ static void session_activate(struct shell *s,const char *name)
 static void session_tick(struct shell *s)
 {
     const long generation=lifecycle_checkpoint(1);
-    if(generation>0) lifecycle_ack(1,generation,0);
+    if(generation>0) {
+        char path[700],record[80];unsigned mask=s->recovery && !s->session_started?s->recovery_mask:0;
+        if(!s->recovery || s->session_started)for(unsigned i=1;i<4;++i)if(s->children[i]>0)mask|=1u<<(i-1);
+        const char *home=getenv("HOME");int error=-EIO;
+        if(home) {snprintf(path,sizeof path,"%s/.local/state/moco/session-checkpoint",home);int n=snprintf(record,sizeof record,"MOCO_SESSION_V1\n%u\n",mask);error=session_atomic_save(path,record,(size_t)n)?-EIO:0;}
+        lifecycle_ack(1,generation,error);
+    }
     if(lifecycle_resumed(1)) weston_compositor_damage_all(s->compositor);
     char message[128];ssize_t n;
     while(s->control>=0 && (n=recv(s->control,message,sizeof message-1,MSG_DONTWAIT))>0) {
         message[n]=0;
         if(!strcmp(message,"READY")) {
-            if(!s->session_started) {s->session_started=1;for(int i=1;i<4;++i) if(session_spawn(s,i)) {s->failed=1;quit(s->compositor);}}
+            if(!s->session_started) {s->session_started=1;for(int i=1;i<4;++i) if((!s->recovery || (s->recovery_mask&(1u<<(i-1)))) && session_spawn(s,i)) {s->failed=1;quit(s->compositor);}}
             printf("session: services ready generation=%d\n",s->restarts+1);
         } else if(!strcmp(message,"LOGOUT")) {puts("session: logout requested");quit(s->compositor);}
         else if(!strncmp(message,"LAUNCH ",7) || !strncmp(message,"FOCUS ",6)) {

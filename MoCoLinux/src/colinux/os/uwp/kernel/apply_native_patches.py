@@ -181,3 +181,27 @@ elif text.count(needle) == 1:
 else:
     raise SystemExit('Pinned ramfs allocation checks differ')
 
+
+# Host syscall threads carry PF_KTHREAD in LKL but already execute task_work_run
+# at every native syscall boundary. Use that existing path for final fput/mntput
+# as real user tasks do, so clean umount completes before the host halts LKL.
+for relative, before, after in (
+    ('fs/file_table.c',
+     '\t\tif (likely(!in_interrupt() && !(task->flags & PF_KTHREAD))) {',
+     '\t\t/* MOCO_NATIVE_TASK_WORK: drain at the host syscall boundary. */\n'
+     '\t\tif (likely(!in_interrupt() && ( !(task->flags & PF_KTHREAD)\n'
+     '#ifdef CONFIG_LKL\n\t\t    || test_thread_flag(TIF_HOST_THREAD)\n#endif\n\t\t))) {'),
+    ('fs/namespace.c',
+     '\t\tif (likely(!(task->flags & PF_KTHREAD))) {',
+     '\t\t/* MOCO_NATIVE_TASK_WORK: synchronous host mount cleanup. */\n'
+     '\t\tif (likely(!(task->flags & PF_KTHREAD)\n'
+     '#ifdef CONFIG_LKL\n\t\t    || test_thread_flag(TIF_HOST_THREAD)\n#endif\n\t\t)) {'),
+):
+    target=source/relative
+    text=target.read_text()
+    if 'MOCO_NATIVE_TASK_WORK' in text:
+        continue
+    if text.count(before)!=1:
+        raise SystemExit('Pinned task work boundary differs: '+relative)
+    target.write_text(text.replace(before,after,1),newline='\n')
+    print('Applied host task cleanup boundary: '+relative)

@@ -3,6 +3,9 @@
 #include "../user/user_syscalls.h"
 #include "../user/native_process_state.h"
 #include "elf_exec.h"
+#include "host_network.h"
+#include "host_audio.h"
+#include "host_alsa.h"
 #include <array>
 #include <deque>
 #include <vector>
@@ -43,16 +46,32 @@ public:
     std::unique_ptr<UserSyscallBackend> CloneProcess(std::uint32_t pid, std::int64_t& error, std::uint64_t flags=0) override { return CloneForFork(pid,error,flags); }
     std::unique_ptr<ExecImage> TakeExec() { return std::move(pending_); }
 private:
-    struct DescriptorIdentity { bool memfd=false; std::uint32_t seals=1; };
+    struct SignalDescription {
+        std::int64_t anchor=-1;
+        std::uint64_t mask=0;
+        bool asserted=false;
+        ~SignalDescription();
+    };
+    struct DescriptorIdentity { bool memfd=false,inotify=false; std::uint32_t seals=1; std::shared_ptr<SignalDescription> signal; std::shared_ptr<HostSocket> network; std::shared_ptr<HostPcm> audio; std::shared_ptr<AlsaPcm> alsa;
+        bool HostIo() const {return network || audio || alsa;}
+        std::uint32_t PollHost(std::uint32_t events) {return alsa?alsa->Poll(events):network?network->Poll(events):audio?audio->Poll(events):0;}
+    };
+    static std::vector<std::weak_ptr<SignalDescription>>& SignalRegistry();
+    std::int64_t SyncSignalFiles();
+    bool Notifications(const X64SyscallFrame&,UserAddressSpace&,std::int64_t&);
     struct EpollWatch {
         std::int32_t slot=-1;
         std::int64_t anchor=-1;
         std::weak_ptr<DescriptorIdentity> identity;
+        bool host=false,disabled=false;
+        std::uint32_t hostEvents=0,observed=0;
+        std::uint64_t hostData=0;
         ~EpollWatch();
     };
     struct EpollState {
         std::int64_t control=-1;
         std::vector<std::unique_ptr<EpollWatch>> watches;
+        bool hostTurn=false;std::size_t hostCursor=0;
         ~EpollState();
     };
     struct FileTable {
@@ -68,6 +87,15 @@ private:
     std::shared_ptr<FileTable> CopyFiles(std::int64_t& error);
     static std::vector<std::weak_ptr<EpollState>>& EpollRegistry();
     static void CleanEpoll();
+    bool Alsa(const X64SyscallFrame&,UserAddressSpace&,std::int64_t&);
+    bool Audio(const X64SyscallFrame&,UserAddressSpace&,std::int64_t&);
+    bool Network(const X64SyscallFrame&,UserAddressSpace&,std::int64_t&);
+    std::int64_t InstallNetwork(const std::shared_ptr<HostSocket>&,bool);
+    std::int64_t WaitNetwork(std::int32_t,std::int16_t,const std::shared_ptr<HostSocket>&,bool=false);
+    bool HostEpollControl(const X64SyscallFrame&,UserAddressSpace&,const std::shared_ptr<EpollState>&,std::int64_t&);
+    std::int64_t HostEvents(EpollState&,unsigned char*,std::size_t,bool);
+    void RefreshHostEdges(const std::shared_ptr<DescriptorIdentity>&,std::uint32_t=0);
+    bool networkWait_=false;
     struct TransferFile {
         std::int64_t key=0, anchor=-1;
         std::shared_ptr<DescriptorIdentity> identity;

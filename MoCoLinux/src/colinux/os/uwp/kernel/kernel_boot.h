@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <string>
 #include "elf_exec.h"
+#include "lkl_disk.h"
 namespace moco { namespace uwp { class UserDevices; namespace kernel {
 struct ExecImage;
 struct KernelBootResult {
@@ -29,6 +30,9 @@ struct KernelBootResult {
     std::uint64_t execTransitions = 0;
     std::int64_t install = 0;
     std::int64_t mount = 0, unmount = 0, diskFlush = 0, diskSync = 0;
+    std::int64_t dataMount=0,dataUnmount=0;
+    std::string dataFilesystem;
+    bool dataReadOnly=false;
     std::string release, log, elfOutput;
 };
 // One boot-and-halt diagnostic per process. The LKL image is not reloadable.
@@ -38,5 +42,5 @@ KernelBootResult RunKernelBootProbe();
 // until its exit command, then halts. Shares the once-per-process kernel image.
 KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath = nullptr,
     const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr,
-    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr);
+    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr,const DataVolume* dataVolume=nullptr);
 } } }

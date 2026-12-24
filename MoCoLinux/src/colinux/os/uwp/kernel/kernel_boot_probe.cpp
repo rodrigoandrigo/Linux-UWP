@@ -9,9 +9,12 @@
 #include <chrono>
 #include <cstring>
 #include "desktop_probe.h"
+#include "desktop_recovery.h"
 #include "m7_probe.h"
 #include "acceptance_capture.h"
 #include "acceptance_disk.h"
+#include "../user/diagnostic_files.h"
+#include "../user/dashboard_collection.h"
 int wmain(int argc, wchar_t** argv)
 {
     wchar_t diagnosticPath[32768]{};
@@ -32,8 +35,36 @@ int wmain(int argc, wchar_t** argv)
         std::printf("%s",result.Json("host-component-validation","Windows.Desktop").c_str());
         moco::uwp::diagnostics::Flush();return result.passed?0:1;
     }
-    if(argc>1 && (std::wstring(argv[1])==L"desktop" || std::wstring(argv[1])==L"desktop-verify" || std::wstring(argv[1])==L"desktop-lifecycle")) {
+    if(argc==4 && std::wstring(argv[1])==L"continuity-start") {
+        using namespace moco::uwp;std::string previous;diagnostics::ReadBounded(argv[2],previous);
+        const auto started=GetTickCount64();
+        ProcessDiagnostics trace(GetCurrentProcessId(),"host-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(started),started,previous,[&](const std::string& state,const std::string& json) {
+            return diagnostics::WriteAtomic(argv[2],state) && diagnostics::WriteAtomic(argv[3],json);
+        });
+        const auto state=trace.State();std::printf("CONTINUITY outcome=%s; pid=%u; runId=%s\n",state.previousOutcome.c_str(),state.current.pid,state.current.runId.c_str());
+        return state.storageHealthy?0:1;
+    }
+    if(argc>1 && std::wstring(argv[1])==L"desktop-recover") {
+        if(argc!=8 && argc!=9)return 2;
+        using namespace moco::uwp;std::string previous;
+        if(argc==9 && !diagnostics::ReadBounded(argv[8],previous))return 3;
+        const auto started=GetTickCount64();const auto base=std::wstring(argv[6]);
+        SharedProcessDiagnostics()=std::make_shared<ProcessDiagnostics>(GetCurrentProcessId(),"host-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(started),started,previous,[&](const std::string& state,const std::string& json) {
+            return diagnostics::WriteAtomic(base+L".continuity.state",state) && diagnostics::WriteAtomic(base+L".continuity.json",json);
+        });
+        const auto prior=SharedProcessDiagnostics()->State().previous.runId;
+        UserDevices devices;DesktopRecoveryOptions options;options.devices=&devices;options.autoExit=true;
+        options.publish=[&](const DesktopRecoveryResult& result){return diagnostics::WriteAtomic(base+L".recovery.json",result.Json(prior,"Windows.Desktop",false));};
+        options.capture=[&](const std::vector<std::uint32_t>& pixels){return CaptureAcceptanceFrame(pixels,(base+L".gpu.bmp").c_str());};
+        const int status=DesktopRecovery(8,argv,options);diagnostics::Flush();return status;
+    }
+    if(argc>1 && (std::wstring(argv[1])==L"desktop" || std::wstring(argv[1])==L"desktop-verify" || std::wstring(argv[1])==L"desktop-lifecycle" || std::wstring(argv[1])==L"desktop-controlled" || std::wstring(argv[1])==L"desktop-dashboard" || std::wstring(argv[1])==L"desktop-functional" || std::wstring(argv[1])==L"desktop-cancel" || std::wstring(argv[1])==L"desktop-recovery-seed")) {
+        const bool recoverySeed=std::wstring(argv[1])==L"desktop-recovery-seed";
         const bool lifecycle=std::wstring(argv[1])==L"desktop-lifecycle";
+        const bool cancelTest=std::wstring(argv[1])==L"desktop-cancel";
+        const bool functional=recoverySeed || std::wstring(argv[1])==L"desktop-functional" || cancelTest;
+        const bool dashboard=std::wstring(argv[1])==L"desktop-dashboard" || functional;
+        const bool controlled=std::wstring(argv[1])==L"desktop-controlled" || dashboard;
         if(argc==9) {
             const bool persistence=std::wstring(argv[1])==L"desktop-verify";
             const bool prepared=moco::uwp::PrepareAcceptanceDisk(argv[2],argv[8],persistence);
@@ -41,22 +72,123 @@ int wmain(int argc, wchar_t** argv)
             if(!prepared) return 3;
             argc=8;
         }
-        if(!diagnosticLength) return DesktopProbe(argc,argv);
+        if(!diagnosticLength) return controlled?2:DesktopProbe(argc,argv);
         moco::uwp::UserDevices external;moco::uwp::kernel::KernelBootResult completed;unsigned captures=0;
         const auto fs=moco::uwp::ProbeNativeFs();
         moco::uwp::diagnostics::Emit("cpuid","{"+moco::uwp::FsProbeMetadataJson(fs)+"}");
         moco::uwp::diagnostics::Emit("tls",std::string("backend=")+moco::uwp::RuntimeTlsBackend());
-        DesktopProbeOptions options;options.devices=&external;options.result=&completed;options.lifecycleCycles=lifecycle?2:0;
+        DesktopProbeOptions options;options.devices=&external;options.result=&completed;options.lifecycleCycles=lifecycle?2:0;options.interactiveLaunch=dashboard;
+        std::unique_ptr<moco::uwp::LifecycleAcceptance> acceptance;
+        std::atomic<bool> controllerDone{false},controlledCleanup{false},controlledRetention{false};std::thread controller;
+        auto collect=[&] {
+            using namespace moco::uwp;const auto folder=std::wstring(argv[6]).substr(0,std::wstring(argv[6]).find_last_of(L"\\/"));
+            std::vector<std::pair<std::wstring,std::wstring>> files={{argv[6],L"m9-framebuffer.bgra"},{std::wstring(argv[6])+(cancelTest?L".gpu1.bmp":L".gpu2.bmp"),L"m9-gpu.bmp"}};
+            if(!cancelTest)files.push_back({std::wstring(argv[6])+L".resumed1.bgra",L"m9-framebuffer.bgra.resumed1.bgra"});
+            if(functional) {files.push_back({std::wstring(argv[6])+L".terminal-utf8.bgra",L"m9-framebuffer.bgra.terminal-utf8.bgra"});files.push_back({std::wstring(argv[6])+L".pty-gpu.bmp",L"m9-pty-gpu.bmp"});}
+            for(const auto& file:files) {std::string bytes;if(!diagnostics::ReadBounded(file.first,bytes,64*1024*1024) || !diagnostics::WriteAtomic(folder+L"\\"+file.second,bytes))return false;}
+            return CollectDashboard(folder,folder+L"\\collection",*SharedProcessDiagnostics());
+        };
+        if(controlled) {
+            using namespace moco::uwp;
+            const auto started=GetTickCount64();
+            SharedProcessDiagnostics()=std::make_shared<ProcessDiagnostics>(GetCurrentProcessId(),"host-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(started),started,"",[&](const std::string& state,const std::string& json) {
+                const auto folder=std::wstring(argv[6]).substr(0,std::wstring(argv[6]).find_last_of(L"\\/"));
+                return diagnostics::WriteAtomic(std::wstring(argv[6])+L".continuity.state",state) && diagnostics::WriteAtomic(std::wstring(argv[6])+L".continuity.json",json) && (!dashboard || (diagnostics::WriteAtomic(folder+L"\\m9-continuity.state",state) && diagnostics::WriteAtomic(folder+L"\\m9-continuity.json",json)));
+            });
+            acceptance=std::make_unique<moco::uwp::LifecycleAcceptance>("host-component-validation","Windows.Desktop",false,[&](const std::string& json) {
+                FILE* file=nullptr;const auto path=std::wstring(argv[6])+L".acceptance.json";
+                if(_wfopen_s(&file,path.c_str(),L"wb") || !file) return false;
+                const bool wrote=std::fwrite(json.data(),1,json.size(),file)==json.size();
+                const auto folder=std::wstring(argv[6]).substr(0,std::wstring(argv[6]).find_last_of(L"\\/"));
+                return std::fclose(file)==0 && wrote && (!dashboard || diagnostics::WriteAtomic(folder+L"\\m9-acceptance.json",json));
+            });
+            if(functional) {
+                acceptance->BeginFunctional();options.testCancellation=cancelTest;
+                options.functionalCapture=[&](const std::vector<std::uint32_t>& pixels){return CaptureAcceptanceFrame(pixels,(std::wstring(argv[6])+L".pty-gpu.bmp").c_str());};
+            }
+            options.controlledLifecycle=acceptance.get();options.lifecycleCycles=1;options.controlledCleanup=[&]{return controlledCleanup.load();};
+            controller=std::thread([&] {
+                using namespace moco::uwp;
+                for(unsigned i=0;!controllerDone && i<6000;++i) {
+                    const auto evidence=acceptance->State();if(evidence.complete) return;
+                    if(evidence.armed) {
+                        if(cancelTest) {
+                            if(!acceptance->CancelWait())return;
+                            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                            const auto retained=external.lifecycle.State();
+                            controlledRetention=retained.active && retained.registered==31 && retained.boots==1 && !retained.pauses && !retained.resumes;
+                            if(!collect())controlledRetention=false;
+                            diagnostics::Emit("functional",controlledRetention?"M9.4 cancellation retained session without suspend approval PASS":"M9.4 cancellation retention FAIL");
+                            controlledCleanup=true;return;
+                        }
+                        if(dashboard) {if(!SharedProcessDiagnostics()->PrepareDashboard()) {acceptance->Fail("dashboard departure marker failed");return;}TraceProcess("window.visibility","visible=0");}
+                        TraceProcess("suspend.hook.enter","script simulation");
+                        const auto generation=external.SuspendSession();
+                        struct ResumeOnExit {UserDevices& devices;bool needed=true;~ResumeOnExit(){if(needed)devices.ResumeSession();}} resume{external};
+                        acceptance->Suspending(generation,external.lifecycle.State());
+                        if(!external.lifecycle.Wait(generation,3000)) {acceptance->Fail("scripted checkpoint timeout");return;}
+                        std::uint64_t frame=0;std::vector<std::uint32_t> pixels;external.Snapshot(frame,pixels);
+                        SharedProcessDiagnostics()->Checkpoint(external.lifecycle.State());
+                        acceptance->Checkpoint(generation,external.lifecycle.State(),frame);
+                        std::string pausedState;
+                        if(!diagnostics::ReadBounded(std::wstring(argv[6])+L".continuity.state",pausedState) || !diagnostics::WriteAtomic(std::wstring(argv[6])+L".continuity.paused.state",pausedState)) {acceptance->Fail("paused diagnostic state copy failed");return;}
+                        if(!moco::uwp::kernel::CopyKernelDiskCheckpoint((std::wstring(argv[6])+L".checkpoint.img").c_str())) {acceptance->Fail("checkpoint copy failed");return;}
+                        if(recoverySeed) {
+                            diagnostics::Emit("recovery","M95_CHECKPOINT_READY");diagnostics::Flush();
+                            while(!controllerDone)std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            return;
+                        }
+                        TraceProcess("suspend.deferral.complete.begin","script simulation");
+                        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                        std::uint64_t stable=0;std::vector<std::uint32_t> after;external.Snapshot(stable,after);
+                        if(stable!=frame || after!=pixels || external.PushInput({HostInput::Kind::Key,'Q',0,0,true})) {acceptance->Fail("paused frame or input changed");return;}
+                        diagnostics::Emit("lifecycle","M9 verified paused generation="+std::to_string(generation)+"; roles=31; disk flushed; input rejected");
+                        TraceProcess("resume.hook.enter","script simulation");
+                        std::string enteredState;
+                        if(!diagnostics::ReadBounded(std::wstring(argv[6])+L".continuity.state",enteredState) || !diagnostics::WriteAtomic(std::wstring(argv[6])+L".continuity.entered.state",enteredState)) {acceptance->Fail("resume diagnostic state copy failed");return;}
+                        TraceProcess("scheduler.wake.request");
+                        external.ResumeSession();resume.needed=false;TraceProcess("scheduler.wake.return");
+                        TraceProcess("graphics.validate.begin","WARP shared presentation path");TraceProcess("graphics.validate.exit","script simulation; actual UWP device validation pending");
+                        TraceProcess("render.start.begin","script capture");TraceProcess("render.start.exit","script capture");
+                        acceptance->Resuming(external.lifecycle.State());TraceProcess("resume.hook.exit","script simulation");
+                        if(dashboard)TraceProcess("window.visibility","visible=1");
+                        for(unsigned n=0;!controllerDone && n<1200;++n) {
+                            if(acceptance->State().complete) {
+                                if(!acceptance->State().passed) return;
+                                std::this_thread::sleep_for(std::chrono::milliseconds(700));
+                                const auto retained=external.lifecycle.State();
+                                controlledRetention=retained.active && retained.registered==31 && retained.boots==1 && retained.pauses==1 && retained.resumes==1;
+                                diagnostics::Emit("m9",controlledRetention?"M9.1 desktop kept active after PASS; scripted cleanup follows":"M9.1 desktop retention FAILED");
+                                if(dashboard) {
+                                    SharedProcessDiagnostics()->ConfirmDashboardReturn();
+                                    const bool copied=collect();
+                                    if(!copied)controlledRetention=false;
+                                    diagnostics::Emit("m93",copied?"M9.3 dashboard collection PASS":"M9.3 dashboard collection FAILED");
+                                }
+                                controlledCleanup=true;return;
+                            }
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        acceptance->Fail("scripted resume verification timeout");return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+                acceptance->Fail("scripted controller preparation timeout");
+            });
+        }
+        struct JoinController {std::atomic<bool>& done;std::thread& worker;~JoinController(){done=true;if(worker.joinable())worker.join();}} joinController{controllerDone,controller};
         options.capture=[&](const std::vector<std::uint32_t>& pixels) {
-            ++captures;const auto path=std::wstring(argv[6])+(lifecycle?L".gpu"+std::to_wstring(captures)+L".bmp":L".gpu.bmp");
-            return CaptureAcceptanceFrame(pixels,path.c_str());
+            ++captures;const auto path=std::wstring(argv[6])+((lifecycle || controlled)?L".gpu"+std::to_wstring(captures)+L".bmp":L".gpu.bmp");
+            const bool passed=CaptureAcceptanceFrame(pixels,path.c_str());
+            if(controlled) moco::uwp::TraceProcess(passed?"gpu.readback.pass":"gpu.readback.fail","script WARP capture");
+            return passed;
         };
         const auto status=DesktopProbe(argc,argv,options);moco::uwp::diagnostics::Flush();
         std::printf("M8 backend=%s; software_tls=%llu\n",moco::uwp::RuntimeTlsBackend(),static_cast<unsigned long long>(completed.softwareTlsInstructions));
         const auto stats=moco::uwp::diagnostics::Snapshot();
-        if(lifecycle) {const auto state=external.lifecycle.State();std::printf("M9 boots=%llu; pauses=%llu; resumes=%llu; error=%lld\n",static_cast<unsigned long long>(state.boots),static_cast<unsigned long long>(state.pauses),static_cast<unsigned long long>(state.resumes),static_cast<long long>(state.error));}
+        if(lifecycle || controlled) {const auto state=external.lifecycle.State();std::printf("M9 boots=%llu; pauses=%llu; resumes=%llu; error=%lld\n",static_cast<unsigned long long>(state.boots),static_cast<unsigned long long>(state.pauses),static_cast<unsigned long long>(state.resumes),static_cast<long long>(state.error));}
         std::printf("M6 shared_controller=1; external_devices=1; captures=%u; log_records=%llu; log_callbacks=%llu; log_errors=%llu\n",captures,stats.records,stats.callbacks,stats.errors);
-        return status || captures!=(lifecycle?3u:1u) || completed.status || stats.errors || !stats.callbacks?1:0;
+        return status || captures!=(lifecycle?3u:cancelTest?1u:controlled?2u:1u) || completed.status || stats.errors || !stats.callbacks || (controlled && (!(cancelTest?acceptance->State().cancelled:acceptance->State().passed) || !controlledRetention))?1:0;
     }
     if(argc>1 && (std::wstring(argv[1])==L"graphics" || std::wstring(argv[1])==L"graphics-shell")) {
         if(argc!=7) return 2;
@@ -126,9 +258,10 @@ int wmain(int argc, wchar_t** argv)
             unsigned(linked.bytes==std::vector<unsigned char>{0xa5} && linked.sites==std::vector<std::uint64_t>{0xdeadbeef}));
         return status?3:0;
     }
-    if (argc > 1 && (std::wstring(argv[1]) == L"script" || std::wstring(argv[1])==L"script-musl")) {
+    if (argc > 1 && (std::wstring(argv[1]) == L"script" || std::wstring(argv[1])==L"script-musl" || std::wstring(argv[1])==L"script-volume")) {
         const bool withMusl=std::wstring(argv[1])==L"script-musl";
-        if (argc != (withMusl?6:4)) { std::puts("usage: kernel_boot_probe script image commands-file [musl-elf musl-profile for script-musl]"); return 2; }
+        const bool withVolume=std::wstring(argv[1])==L"script-volume";
+        if (argc != (withVolume?7:withMusl?6:4)) { std::puts("usage: kernel_boot_probe script image commands-file [musl-elf musl-profile for script-musl]"); return 2; }
         moco::uwp::kernel::ExecImage interpreter;
         if(withMusl) { const auto error=moco::uwp::kernel::LoadHostExecPackage(argv[4],argv[5],interpreter); if(error) { std::printf("MUSL validation=%lld\n",static_cast<long long>(error)); return 3; } }
         std::FILE* file = nullptr;
@@ -141,7 +274,10 @@ int wmain(int argc, wchar_t** argv)
         moco::uwp::UserDevices devices;
         if (!devices.FeedConsole(std::string(bytes.data(), size))) return 2;
         devices.CloseConsoleInput();
-        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2],nullptr,nullptr,nullptr,withMusl?&interpreter:nullptr);
+        moco::uwp::kernel::DataVolume volume;
+        if(withVolume){volume.path=argv[4];const std::wstring type(argv[5]);volume.filesystem.clear();for(const auto ch:type){if(ch>127)return 2;volume.filesystem.push_back(static_cast<char>(ch));}const std::wstring mode(argv[6]);if(mode!=L"ro" && mode!=L"rw")return 2;volume.readOnly=mode==L"ro";}
+        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2],nullptr,nullptr,nullptr,withMusl?&interpreter:nullptr,nullptr,withVolume?&volume:nullptr);
+        if(withVolume)std::printf("DATA_VOLUME filesystem=%s; readonly=%u; mount=%lld; unmount=%lld\n",result.dataFilesystem.c_str(),unsigned(result.dataReadOnly),static_cast<long long>(result.dataMount),static_cast<long long>(result.dataUnmount));
         std::printf("%s", devices.TakeConsoleOutput().c_str());
         std::printf("SCRIPT status=%lld; exit=%u; exec=%llu; mount=%lld; unmount=%lld; sync=%lld; flush=%lld; signal=%u; resumes=%llu; yields=%llu; fs_repairs=%llu; vm_copy_bytes=%llu; vm_peak_snapshot_bytes=%llu\n",
             static_cast<long long>(result.status), result.terminalExit, static_cast<unsigned long long>(result.execTransitions),
