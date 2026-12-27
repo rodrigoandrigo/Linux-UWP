@@ -1,4 +1,6 @@
 #include "native_task_limits.h"
+#include "native_worker_context.h"
+#include "native_preemption.h"
 #include "diagnostic_log.h"
 #include "native_fs_probe.h"
 /* SPDX-License-Identifier: GPL-2.0-or-later */
@@ -10,38 +12,37 @@
 #include "elf_stage.h"
 #include "user_syscalls.h"
 #include "native_process_state.h"
+#include "user_devices.h"
 #include <windows.h>
+#include "native_signal_context.h"
 #include <algorithm>
 #include <cstring>
 #include <new>
+#include <cstdio>
+#include <thread>
+#include <condition_variable>
 
 namespace moco { namespace uwp {
 #if defined(_M_X64)
 namespace {
 constexpr std::uint64_t GuestStackBytes=8*1024*1024;
 constexpr std::uint64_t StackScratchBytes=64*1024;
-struct NativeState {
-    std::uint64_t savedStack = 0, argv0 = 0, initialStack = 0, initialWords = 0, wordCount = 0;
-    CONTEXT* resumeContext = nullptr;
-    const unsigned char* resumeBytes = nullptr;
-    std::uint64_t resumeLow = 0, resumeSize = 0, resumeFs = 0, fsEnabled = 0, resumeError = 0;
-    std::uint64_t stackBytes=GuestStackBytes;
-    std::uint64_t hostBase=0,hostLimit=0,guestBase=0,guestLimit=0;
-    std::uint64_t mainBase=0,mainLimit=0;
-};
+using NativeState=NativeEntryState;
 static_assert(offsetof(NativeState, initialWords) == 24 && offsetof(NativeState, wordCount) == 32,
     "Native entry assembly layout");
 static_assert(offsetof(NativeState, resumeContext) == 40 && offsetof(NativeState, resumeError) == 88,
     "Native resume assembly layout");
+static_assert(offsetof(NativeState,dispatchTop)==152&&offsetof(NativeState,dispatchFunction)==160&&offsetof(DISPATCHER_CONTEXT,HandlerData)==56,"Native signal dispatch assembly layout");
 static_assert(offsetof(NativeState,stackBytes)==96 && GuestStackBytes%4096==0,"Native stack assembly layout");
 static_assert(offsetof(NativeState,hostBase)==104 && offsetof(NativeState,guestBase)==120 && offsetof(NativeState,mainBase)==136,"Native guest stack/TEB layout");
 extern "C" void MocoNativeEnter(std::uint64_t entry, NativeState* state);
 extern "C" void MocoNativeLeave();
+extern "C" void MocoNativeDispatchEntry();
 extern "C" std::uint64_t MocoNativeReadFsBase();
 extern "C" void MocoNativeWriteFsBase(std::uint64_t);
 class NativeCopySpace final : public UserAddressSpace {
 public:
-    NativeCopySpace(NativeImageRegion& region, NativeState& state) : region_(region), state_(state) {}
+    NativeCopySpace(NativeImageRegion& region, NativeState& state,NativeMappings& mappings) : region_(region), state_(state),mappings_(mappings) {}
     bool CopyIn(void* output, std::uint64_t address, std::size_t size) const override {
         if (StackRange(address, size) && (!size || output)) {
             if (size) std::memcpy(output, reinterpret_cast<const void*>(address), size);
@@ -70,6 +71,17 @@ public:
     std::int64_t SyncMapped(std::uint64_t a,std::uint64_t n,unsigned flags) override { return mappings_.SyncMapped(a,n,flags); }
     std::int64_t FlushFileMappings() override { return mappings_.FlushFileMappings(); }
     std::int64_t RefreshFileMappings() override { return mappings_.RefreshFileMappings(); }
+    bool SignalStack(std::uint64_t address,std::uint64_t size)const {
+        if(!size||address>=UserMmu::UserEnd||size>UserMmu::UserEnd-address)return false;
+        if(address>=state_.mainLimit&&address<=state_.mainBase&&size<=state_.mainBase-address)return true;
+        const auto base=reinterpret_cast<std::uintptr_t>(region_.Base());
+        if(address>=base&&address-base<=region_.Size()&&size<=region_.Size()-(address-base)){for(auto page=(address-base)/4096;page<=(address-base+size-1)/4096;++page)if(region_.ProcAccess()[page]!=NativeRegion::Access::ReadWrite)return false;return true;}
+        return mappings_.SignalStack(address,size);
+    }
+    bool MappedAddress(std::uint64_t address)const {const auto base=reinterpret_cast<std::uintptr_t>(region_.Base());return (address>=base&&address-base<region_.Size())||(address>=state_.mainLimit&&address<state_.mainBase)||mappings_.MappedAddress(address);}
+    void ProcMaps(NativeProcMaps& out)const {mappings_.ProcMaps(out);}
+    void GuestExecutePages(std::vector<NativePreemptionClock::Range>& pages)const {mappings_.GuestExecutePages(pages);}
+    std::uint64_t ProcBytes()const {return mappings_.ProcBytes();}
     bool HasFileMappings() const override { return mappings_.HasFileMappings() || mappings_.HasModules(); }
     bool FileBusAddress(std::uint64_t a) const override { return mappings_.FileBusAddress(a); }
     std::int64_t MapExecutableModule(const ModuleLayout& m,ModuleMapInfo& info) override { return mappings_.MapExecutableModule(m,info); }
@@ -95,75 +107,83 @@ private:
     }
     NativeImageRegion& region_;
     NativeState& state_;
-    NativeMappings mappings_;
+    NativeMappings& mappings_;
 };
-struct Session {
-    Session(UserDevices& devices, UserSyscallBackend* services) : memory(region, state), syscalls(memory, &devices, services), backend(services),
-        process(services && services->ProcessState() ? services->ProcessState() : &localProcess) {}
-    NativeState state;
-    NativeImageRegion region;
-    NativeRegion mainStack;
+struct Session : NativeWorkerContext {
+    // state and continuation are worker-local.
+    // // first: the native exception bridge reads its dispatch stack
+    Session(UserDevices& devices,UserSyscallBackend* services,std::shared_ptr<NativeSharedVm> shared=std::make_shared<NativeSharedVm>()) : devices(devices),vm(shared?std::move(shared):throw std::invalid_argument("null shared VM")),vmBarrier(vm->barrier),dispatchRouter(vm->dispatch),region(vm->region),memory(region,state,vm->mappings),syscalls(memory,&devices,services),backend(services){process=services&&services->ProcessState()?services->ProcessState():&localProcess;fsEnabled=RuntimeUsesNativeFs();hostFs=fsEnabled?MocoNativeReadFsBase():0;}
+    UserDevices& devices;
+    std::shared_ptr<NativeSharedVm> vm;
+    NativeVmBarrier& vmBarrier;
+    NativeDispatchRouter& dispatchRouter;
+    NativeImageRegion& region;
+    NativeElfArguments arguments;
+    std::uint64_t argAddress=0,argBytes=0;
     NativeCopySpace memory;
     UserSyscalls syscalls;
     UserSyscallBackend* backend;
-    NativeProcessState localProcess;
-    NativeProcessState* process;
-    struct SignalFrame { CONTEXT context; std::uint64_t mask; };
-    std::array<SignalFrame, 8> signalFrames{};
-    std::size_t signalDepth = 0;
-    std::uint64_t signalThunk = 0;
-    std::uint64_t tlsThunk = 0, tlsData = 0;
-    std::uint64_t fsRepairHash=0, fsRepairTick=0;
-    unsigned fsRepairRepeats=0;
+    std::function<std::int64_t(const X64SyscallFrame&)> parallelWake;
+    NativePreemptionClock* preemption=nullptr;
+    NativePreemptionClock::Time::time_point preemptionDeadline;
     std::vector<std::pair<std::uint64_t, std::uint64_t>> executable;
     std::vector<std::uint64_t> sites;
     std::map<std::uint64_t,SoftwareFsInstruction> fsSites;
-    NativeElfResult result;
-    bool fsEnabled = RuntimeUsesNativeFs();
-    std::uint64_t hostFs = fsEnabled ? MocoNativeReadFsBase() : 0, guestFs = 0;
-    CONTEXT continuation{};
+    std::function<void()> meter;
+    std::function<void(unsigned)> discardSignal;
 
-    bool yielded = false, exitGroup=false, grouped=false;
-    unsigned request = 0;
-    std::uint64_t signalCall=0, suspendMask=0, clearedTid=0;
-    bool waitMaskActive=false;
-    std::uint64_t waitMask=0;
-    std::int32_t waitPid = -1;
-    std::uint64_t waitStatus = 0, waitOptions = 0, waitUsage = 0;
-    bool peers = false;
 };
+void SignalBounds(Session& session){
+    auto base=session.normalBase,limit=session.normalLimit;
+    if(!(session.process->altStack.flags&2)){base=(std::max)(base,session.process->altStack.address+session.process->altStack.size);limit=(std::min)(limit,session.process->altStack.address);}
+    for(std::size_t i=0;i<session.signalDepth;++i){base=(std::max)(base,session.signalFrames[i].runBase);limit=(std::min)(limit,session.signalFrames[i].runLimit);}
+    session.state.guestBase=base;session.state.guestLimit=limit;
+}
+void SetSignalMask(Session::SignalFrame& frame,std::uint64_t mask){frame.mask=mask;std::memcpy(frame.bytes.data()+NativeSigContextOffset+offsetof(NativeSignalContext,mask),&mask,8);std::memcpy(frame.bytes.data()+NativeSigContextOffset+offsetof(NativeSignalContext,registers)+21*8,&mask,8);}
+bool SignalFailure(Session& session){session.result.status=0;session.result.terminationSignal=11;session.result.exitCode=139;return false;}
 bool DeliverSignal(Session& session, CONTEXT& context)
 {
-    auto& process = *session.process;
-    while (const auto ready = process.AllPending() & ~process.mask) {
-        unsigned signal = 1;
-        if (ready&NativeProcessState::Bit(9)) signal=9;
-        else while (!(ready & NativeProcessState::Bit(signal))) ++signal;
-        process.ConsumeSignal(NativeProcessState::Bit(signal));
-        const auto action = process.Actions()[signal-1];
-        if (action.handler == 1 || (!action.handler && NativeProcessState::IgnoredDefault(signal))) continue;
-        bool valid = action.handler > 1 && session.signalDepth < session.signalFrames.size();
-        auto code = [&](std::uint64_t address) {
-            for (const auto& range : session.executable) if (address >= range.first && address < range.second) return true;
-            return false;
-        };
-        valid = valid && (code(action.handler) || session.memory.ModuleCode(action.handler)) && (code(action.restorer) || session.memory.ModuleCode(action.restorer));
-        if (!valid) {
-            session.result.status = 0; session.result.terminationSignal = action.handler > 1 ? 11 : signal;
-            session.result.exitCode = 128 + session.result.terminationSignal; return false;
-        }
-        auto& frame = session.signalFrames[session.signalDepth++]; frame.context = context; frame.mask = process.mask;
-        process.mask |= action.mask;
-        if (!(action.flags & 0x40000000)) process.mask |= NativeProcessState::Bit(signal);
-        process.mask = NativeProcessState::Blockable(process.mask);
-        if (action.flags & 0x80000000) process.Actions()[signal-1] = {};
-        // The trampoline writes below guest RSP only after Windows dispatch has
-        // returned: writing there inside this handler would overwrite host frames.
-        context.Rip = session.signalThunk; context.Rax = action.restorer; context.Rcx = action.handler;
-        context.Rdi = signal; context.Rsi = 0; context.Rdx = 0; context.EFlags &= ~0x400u;
+    auto& process=*session.process;
+    while(const auto signal=process.NextSignal(~process.mask)){
+        const auto info=process.PendingInfo(signal);process.ConsumeSignal(NativeProcessState::Bit(signal));const auto action=process.Actions()[signal-1];
+        if(action.handler==1||(!action.handler&&NativeProcessState::IgnoredDefault(signal)))continue;
+        if(!action.handler&&NativeProcessState::StopDefault(signal)){process.Stop(signal);return true;}
+        auto code=[&](std::uint64_t a){for(const auto& r:session.executable)if(a>=r.first&&a<r.second)return true;return session.memory.ModuleCode(a);};
+        if(!action.handler){session.result.status=0;session.result.terminationSignal=signal;session.result.exitCode=128+signal;return false;}
+        if(session.signalDepth>=NativeSignalDepth||!code(action.handler)||!code(action.restorer))return SignalFailure(session);
+        std::uint64_t base=session.normalBase,limit=session.normalLimit,top=context.Rsp;
+        if(session.signalDepth){const auto& current=session.signalFrames[session.signalDepth-1];if(top>=current.runLimit&&top<=current.runBase){base=current.runBase;limit=current.runLimit;}}
+        if((action.flags&0x08000000)&&!(process.altStack.flags&2)&&!process.OnAltStack(context.Rsp)){base=process.altStack.address+process.altStack.size;limit=process.altStack.address;top=base;}
+        if(top<limit||top>base||top-limit<NativeSignalFrameBytes+512)return SignalFailure(session);
+        const auto address=((top-128-NativeSignalFrameBytes)&~std::uint64_t(63))-8;
+        if(address<limit||!session.memory.SignalStack(address,NativeSignalFrameBytes))return SignalFailure(session);
+        auto& frame=session.signalFrames[session.signalDepth];frame={};frame.context=context;frame.mask=process.mask;frame.address=address;frame.runBase=base;frame.runLimit=limit;frame.oldAlt=process.altStack;
+        NativeSignalContext uc;NativeSaveSignalContext(context,uc);uc.stack=process.altStack;if(process.OnAltStack(context.Rsp))uc.stack.flags|=1;uc.mask[0]=process.mask;uc.registers[21]=process.mask;uc.registers[22]=info.address;uc.registers[20]=signal==11?14:signal==4?6:signal==8?0:signal==5?3:0;
+        uc.fpregs=address+NativeSigFpOffset;std::memcpy(frame.bytes.data(),&action.restorer,8);std::memcpy(frame.bytes.data()+NativeSigContextOffset,&uc,sizeof uc);std::memcpy(frame.bytes.data()+NativeSigFpOffset,&context.FltSave,512);const auto abi=info.Abi(signal);std::memcpy(frame.bytes.data()+NativeSigInfoOffset,abi.data(),abi.size());
+        ++session.signalDepth;
+        if((action.flags&0x08000000)&&(process.altStack.flags&0x80000000)&&base==process.altStack.address+process.altStack.size)process.altStack={};
+        process.mask|=action.mask;if(!(action.flags&0x40000000))process.mask|=NativeProcessState::Bit(signal);process.mask=NativeProcessState::Blockable(process.mask);if(action.flags&0x80000000)process.Actions()[signal-1]={};
+        SignalBounds(session);
+        context.Rip=session.signalThunk;context.Rax=action.handler;context.Rdi=signal;context.R8=reinterpret_cast<std::uintptr_t>(frame.bytes.data());context.R9=address;context.R10=session.state.guestBase;context.R11=session.state.guestLimit;context.EFlags&=~(0x400u|0x100u);
+        if(signal==28)diagnostics::Emit("signal","deliver pid="+std::to_string(process.ProcessId())+" signal=28");
         return true;
-    }
-    return true;
+    }return true;
+}
+bool ReturnSignal(Session& session,CONTEXT& context){
+    if(!session.signalDepth)return SignalFailure(session);
+    const auto saved=session.signalFrames[session.signalDepth-1];NativeSignalContext uc;
+    if(!session.memory.CopyIn(&uc,saved.address+NativeSigContextOffset,sizeof uc))return SignalFailure(session);
+    auto next=saved.context;NativeLoadSignalContext(next,uc);
+    bool executable=false;for(const auto& r:session.executable)if(next.Rip>=r.first&&next.Rip<r.second)executable=true;if(session.memory.ModuleCode(next.Rip))executable=true;
+    bool knownStack=next.Rsp>=session.normalLimit&&next.Rsp<=session.normalBase;
+    if(!(uc.stack.flags&2)&&next.Rsp>=uc.stack.address&&next.Rsp-uc.stack.address<=uc.stack.size)knownStack=true;
+    for(std::size_t i=0;i+1<session.signalDepth;++i)if(next.Rsp>=session.signalFrames[i].runLimit&&next.Rsp<=session.signalFrames[i].runBase)knownStack=true;
+    if(!knownStack||!executable||next.Rsp<1024||!session.memory.SignalStack(next.Rsp-512,512))return SignalFailure(session);
+    if(uc.fpregs){if(!session.memory.CopyIn(&next.FltSave,uc.fpregs,512)||(next.FltSave.MxCsr&~0xffbfU))return SignalFailure(session);}else{next.FltSave={};next.FltSave.ControlWord=0x37f;next.FltSave.MxCsr=0x1f80;}next.MxCsr=next.FltSave.MxCsr;
+    auto alt=uc.stack;alt.flags&=~1u;if(alt.flags&~0x80000002u)return SignalFailure(session);if(alt.flags&2)alt={};else if(alt.size<NativeMinSignalStack||!session.memory.SignalStack(alt.address,alt.size))return SignalFailure(session);
+    --session.signalDepth;session.process->altStack=alt;session.process->mask=NativeProcessState::Blockable(uc.mask[0]);context=next;SignalBounds(session);
+    const auto depth=session.signalDepth;if(!DeliverSignal(session,context))return false;if(session.signalDepth>depth)return true;
+    const auto data=session.tlsData+128;const auto imageBase=reinterpret_cast<std::uintptr_t>(session.workerTrampolines.Base());const std::uint64_t values[]={session.state.guestBase,session.state.guestLimit,context.Rip,context.Rax};if(!session.workerTrampolines.Write(static_cast<std::size_t>(data-imageBase),values,sizeof values))return SignalFailure(session);context.Rip=session.signalReturnThunk;return true;
 }
 // Complete a masked I/O wait under its temporary mask. A caught handler must
 // retain that mask while sigreturn restores the mask preceding the wait.
@@ -175,7 +195,7 @@ bool DeliverWaitSignal(Session& session,CONTEXT& context,bool interrupted=true)
     if (restore && !interrupted) session.process->mask=mask;
     const bool result=DeliverSignal(session,context);
     if (restore && interrupted) {
-        if (session.signalDepth>depth) session.signalFrames[depth].mask=mask;
+        if (session.signalDepth>depth) SetSignalMask(session.signalFrames[depth],mask);
         else session.process->mask=mask;
     }
     return result;
@@ -227,7 +247,6 @@ bool RecoverLostFs(Session& session, const EXCEPTION_RECORD& exception, CONTEXT&
     bool code=false;
     for (const auto& range : session.executable) if (context.Rip>=range.first && context.Rip<range.second) code=true;
     if (!code && !session.memory.ModuleCode(context.Rip)) return false;
-    const auto base=reinterpret_cast<std::uintptr_t>(session.region.Base());
     bool fs=false, opcode=false;
     for (std::size_t i=0;i<15;++i) {
         unsigned char byte;
@@ -253,29 +272,64 @@ bool RecoverLostFs(Session& session, const EXCEPTION_RECORD& exception, CONTEXT&
     session.fsRepairHash=hash; session.fsRepairTick=tick;
     if (session.fsRepairRepeats>8) return false;
     const std::uint64_t resume[]={session.guestFs,context.Rip};
-    if (!session.region.Write(static_cast<std::size_t>(session.tlsData-base),resume,sizeof(resume))) return false;
+    if (!session.workerTrampolines.Write(32768,resume,sizeof(resume))) return false;
     context.Rip=session.tlsThunk;
     ++session.result.tlsRecoveries;
     return true;
 }
-EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* context,
+std::vector<NativePreemptionClock::Range> PreemptionRanges(Session& session){
+    // Handler thunks/unwind bridges must stay executable while guest code is NX.
+    std::vector<NativePreemptionClock::Range> pages,ranges;const auto base=reinterpret_cast<std::uintptr_t>(session.region.Base());
+    for(const auto& s:session.executable)for(auto p=(s.first&~std::uint64_t(4095));p<s.second;p+=4096){
+        const auto index=static_cast<std::size_t>((p-base)/4096);
+        if(p>=base&&index<session.region.ProcAccess().size()&&session.region.ProcAccess()[index]==NativeRegion::Access::ExecuteRead)pages.push_back({static_cast<std::uintptr_t>(p),4096});
+    }
+    session.memory.GuestExecutePages(pages);std::sort(pages.begin(),pages.end());
+    for(const auto& p:pages){if(!ranges.empty()&&p.first/65536==ranges.back().first/65536&&p.first<=ranges.back().first+ranges.back().second)ranges.back().second=(std::max)(ranges.back().second,p.first+p.second-ranges.back().first);else ranges.push_back(p);}
+    return ranges;
+}
+// A turn owns revocation until all its execution bindings have left. Services
+// on the serial path disarm before any map/protection changes and re-arm with
+// fresh ranges and the same deadline before returning to Linux.
+struct NativePreemptionTurn {
+    Session& session;NativePreemptionClock& clock;
+    NativePreemptionTurn(Session& s,NativePreemptionClock& c):session(s),clock(c){const auto ranges=PreemptionRanges(s);session.preemptionDeadline=NativePreemptionClock::Time::now()+std::chrono::milliseconds(NativePreemptionClock::QuantumMs);clock.Arm(ranges,session.preemptionDeadline);session.preemption=&clock;}
+    ~NativePreemptionTurn(){const auto e=clock.Stop();session.preemption=nullptr;if(e){session.result.status=-5;session.result.hostError=e;}}
+};
+struct NativePreemptionService {
+    Session& session;CONTEXT& context;bool serial;
+    NativePreemptionService(Session& s,CONTEXT& c):session(s),context(c),serial(s.preemption&&!s.parallelTurn){if(serial&&s.preemption->Stop())throw std::runtime_error("Linux preemption service stop");}
+    ~NativePreemptionService(){if(serial&&!session.yielded&&context.Rip!=reinterpret_cast<std::uintptr_t>(&MocoNativeLeave)&&!std::uncaught_exceptions())try{session.preemption->Arm(PreemptionRanges(session),session.preemptionDeadline);}catch(...){session.result.status=-5;LeaveGuest(session,context);}}
+};
+bool PoolSignalsAllowed(const NativeProcessState& process){for(const auto& action:process.Actions())if(action.handler>1)return false;return true;}
+EXCEPTION_DISPOSITION GuestHandlerImpl(EXCEPTION_RECORD* exception, void*, CONTEXT* context,
     DISPATCHER_CONTEXT* dispatcher)
 {
-    Session* session;
-    std::memcpy(&session, dispatcher->HandlerData, sizeof(session));
+    NativeDispatchRouter* router=nullptr;std::memcpy(&router,dispatcher->HandlerData,sizeof router);
+    auto session=router?static_cast<Session*>(router->Current()):nullptr;
+    if(!session)return ExceptionContinueSearch;
     const auto observedFs=session && session->fsEnabled ? MocoNativeReadFsBase() : 0;
     if (session && session->fsEnabled) MocoNativeWriteFsBase(session->hostFs);
     if (!session || !session->state.savedStack || (exception->ExceptionFlags & EXCEPTION_UNWINDING))
         return ExceptionContinueSearch;
+    if(session->preemption&&session->preemption->Owns(*exception,*context)){
+        ++session->result.preemptionCount;PauseGuest(*session,*context,0x106,false);return ExceptionContinueExecution;
+    }
+    NativePreemptionService preemptionService(*session,*context);
+    NativeWorkerService service(*session,session->vmBarrier,!session->parallelTurn);
+    while(session->signalDepth){const auto& f=session->signalFrames[session->signalDepth-1];if(context->Rsp>=f.runLimit&&context->Rsp<=f.runBase&&context->Rsp<=f.address+NativeSignalFrameBytes)break;--session->signalDepth;}
+    SignalBounds(*session);
     EXCEPTION_RECORD softwareFault{};
     if(!session->fsEnabled && exception->ExceptionCode==EXCEPTION_ILLEGAL_INSTRUCTION) {
         SoftwareFsInstruction instruction;const auto found=session->fsSites.find(context->Rip);
         const bool profiled=found!=session->fsSites.end() || session->memory.ModuleFs(context->Rip,instruction);
         if(profiled) {
             if(found!=session->fsSites.end()) instruction=found->second;
+            // Software read/modify/write must remain exclusive against native accesses.
+            if(session->parallelTurn&&instruction.memoryDestination&&instruction.operation!=SoftwareFsInstruction::Move&&instruction.operation!=SoftwareFsInstruction::Compare&&instruction.operation!=SoftwareFsInstruction::Test){PauseGuest(*session,*context,0x105,false);return ExceptionContinueExecution;}
             std::uint64_t address=0;
             if(ExecuteSoftwareFs(instruction,*context,session->guestFs,session->memory,address)) {
-                ++session->result.softwareTlsInstructions;return ExceptionContinueExecution;
+                ++session->result.softwareTlsInstructions;if(session->grouped&&!session->parallelTurn&&!session->signalDepth&&PoolSignalsAllowed(*session->process))PauseGuest(*session,*context,0x104,false);return ExceptionContinueExecution;
             }
             softwareFault=*exception;softwareFault.ExceptionCode=EXCEPTION_ACCESS_VIOLATION;
             softwareFault.NumberParameters=2;softwareFault.ExceptionInformation[0]=instruction.memoryDestination && instruction.operation!=SoftwareFsInstruction::Compare && instruction.operation!=SoftwareFsInstruction::Test?1:0;
@@ -284,21 +338,24 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
     }
     if (exception->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION &&
         (std::binary_search(session->sites.begin(), session->sites.end(), context->Rip) || session->memory.ModuleSite(context->Rip))) {
-        ++session->result.syscallCount;
-        if (context->Rax==62 || context->Rax==200 || context->Rax==234) {
-            const auto target=static_cast<std::int32_t>(context->Rdi);
-            const auto self=static_cast<std::int32_t>(session->process->pid);
-            const bool local=target==self && (context->Rax!=234 || static_cast<std::int32_t>(context->Rsi)==self);
-            if (!local || session->grouped) {
-                session->signalCall=context->Rax;
-                PauseGuest(*session,*context,0x102,true); return ExceptionContinueExecution;
+        if(session->parallelTurn && context->Rax==202 && (context->Rsi&~0x80ULL)==0){std::uint32_t value=0;
+            if(!(context->Rdi&3)&&session->memory.CopyIn(&value,context->Rdi,4)&&value!=static_cast<std::uint32_t>(context->Rdx)){
+                context->Rax=static_cast<std::uint64_t>(-11LL);context->Rcx=context->Rip+2;context->R11=context->EFlags;context->Rip+=2;++session->result.syscallCount;++session->dispatchCalls;if(session->fsEnabled)MocoNativeWriteFsBase(session->guestFs);return ExceptionContinueExecution;
             }
         }
+        if(session->parallelTurn && context->Rax==202 && (context->Rsi&~0x80ULL)==1 && session->parallelWake){
+            X64SyscallFrame f{context->Rax,context->Rdi,context->Rsi,context->Rdx,context->R10,context->R8,context->R9};
+            context->Rax=session->parallelWake(f);context->Rcx=context->Rip+2;context->R11=context->EFlags;context->Rip+=2;
+            ++session->result.syscallCount;++session->dispatchCalls;if(session->fsEnabled)MocoNativeWriteFsBase(session->guestFs);return ExceptionContinueExecution;
+        }
+        if(session->parallelTurn && context->Rax!=39 && context->Rax!=186 && context->Rax!=14 && context->Rax!=158 && context->Rax!=218 && context->Rax!=60){session->signalCall=context->Rax;PauseGuest(*session,*context,0x105,false);return ExceptionContinueExecution;}
+        ++session->result.syscallCount;++session->dispatchCalls;
+        if(context->Rax==62||context->Rax==200||context->Rax==234||context->Rax==129||context->Rax==297){session->signalCall=context->Rax;PauseGuest(*session,*context,0x102,true);return ExceptionContinueExecution;}
         if (context->Rax==109 || context->Rax==111 || context->Rax==112 || context->Rax==121 || context->Rax==124) {
             session->signalCall=context->Rax;
             PauseGuest(*session,*context,0x103,true); return ExceptionContinueExecution;
         }
-        if (context->Rax == 202 || context->Rax == 24 || context->Rax == 56 || context->Rax == 57 || context->Rax == 61 || context->Rax==435) {
+        if (context->Rax == 202 || context->Rax == 24 || context->Rax == 56 || context->Rax == 57 || context->Rax == 58 || context->Rax == 61 || context->Rax==98 || context->Rax==100 || context->Rax==128 || context->Rax==435) {
             session->request = static_cast<unsigned>(context->Rax);
             session->waitPid = static_cast<std::int32_t>(context->Rdi);
             session->waitStatus = context->Rsi; session->waitOptions = context->Rdx; session->waitUsage = context->R10;
@@ -327,22 +384,22 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
             session->result.status = 0;
             session->result.exitCode = static_cast<std::uint32_t>(context->Rdi & 255);
         } else {
-            if (context->Rax == 15) { // rt_sigreturn from the declared ELF restorer gate
-                if (session->signalDepth) {
-                    const auto& saved = session->signalFrames[--session->signalDepth];
-                    *context = saved.context; session->process->mask = saved.mask;
-                    if (DeliverSignal(*session, *context)) {
-                        if (session->fsEnabled) MocoNativeWriteFsBase(session->guestFs);
-                        return ExceptionContinueExecution;
-                    }
-                } else {
-                    session->result.status = 0; session->result.terminationSignal = 11; session->result.exitCode = 139;
-                }
-                LeaveGuest(*session, *context); return ExceptionContinueExecution;
-            }
+            if(context->Rax==15){if(ReturnSignal(*session,*context)){if(session->fsEnabled)MocoNativeWriteFsBase(session->guestFs);}else LeaveGuest(*session,*context);return ExceptionContinueExecution;}
+            session->process->userStackPointer=context->Rsp;
             X64SyscallFrame frame;
             frame.rax = context->Rax; frame.rdi = context->Rdi; frame.rsi = context->Rsi;
             frame.rdx = context->Rdx; frame.r10 = context->R10; frame.r8 = context->R8; frame.r9 = context->R9;
+            if(frame.rax==131){
+                auto& process=*session->process;auto old=process.altStack;if(process.OnAltStack(context->Rsp))old.flags|=1;NativeSignalStack next;
+                std::int64_t error=0;if(frame.rdi&&!session->memory.CopyIn(&next,frame.rdi,sizeof next))error=-14;
+                if(!error&&frame.rdi){if(process.OnAltStack(context->Rsp))error=-1;else if(next.flags&~0x80000002u)error=-22;else if(next.flags&2)next={};else if(next.size<NativeMinSignalStack)error=-12;else if(!session->memory.SignalStack(next.address,next.size))error=-14;}
+                if(!error&&frame.rsi&&!session->memory.CopyOut(frame.rsi,&old,sizeof old))error=-14;
+                if(!error&&frame.rdi)process.altStack=next;
+                context->Rax=static_cast<std::uint64_t>(error);context->Rcx=context->Rip+2;context->R11=context->EFlags;context->Rip+=2;SignalBounds(*session);
+                if(!DeliverSignal(*session,*context))LeaveGuest(*session,*context);else if(session->fsEnabled)MocoNativeWriteFsBase(session->guestFs);return ExceptionContinueExecution;
+            }
+            const auto actionSignal=frame.rax==13&&frame.rsi?static_cast<unsigned>(frame.rdi):0;
+            const bool memoryCall=frame.rax==9||frame.rax==10||frame.rax==11||frame.rax==MapProfiledModuleCall;
             const bool maskedWait=frame.rax==271 || frame.rax==281 || frame.rax==441;
             const auto maskAddress=frame.rax==271 ? frame.r10 : frame.r8;
             const auto maskBytes=frame.rax==271 ? frame.r8 : frame.r9;
@@ -364,7 +421,6 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
             }
             if (maskError) frame.rax=static_cast<std::uint64_t>(maskError);
             else if (frame.rax==11 && frame.rdi<=context->Rsp && frame.rsi>context->Rsp-frame.rdi) frame.rax=static_cast<std::uint64_t>(-95LL);
-            else if (frame.rax==59 && (session->grouped || session->process->pid!=session->process->ProcessId())) frame.rax=static_cast<std::uint64_t>(-95LL);
             else if (frame.rax == 158) { // arch_prctl: native Linux FS TLS; Windows GS is never changed
                 std::int64_t status;
                 if (static_cast<uint32_t>(frame.rdi) == 0x1002) {
@@ -379,6 +435,8 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
                 if (session->process->Invoke(frame, session->memory, status)) frame.rax = static_cast<uint64_t>(status);
                 else session->syscalls.Dispatch(frame);
             }
+            if(actionSignal&&frame.rax==0&&actionSignal<=64&&(session->process->Actions()[actionSignal-1].handler==1||(!session->process->Actions()[actionSignal-1].handler&&NativeProcessState::IgnoredDefault(actionSignal)))&&session->discardSignal)session->discardSignal(actionSignal);
+            if(memoryCall&&session->meter)session->meter();
             if (session->backend && session->backend->IoPending()) {
                 if (frame.rax==static_cast<std::uint64_t>(-11LL)) {
                     PauseGuest(*session,*context,0x100,false); return ExceptionContinueExecution;
@@ -396,8 +454,9 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
                 context->Rcx = context->Rip + 2;
                 context->R11 = context->EFlags;
                 context->Rip += 2;
-                if(boundary || (session->backend && session->backend->LifecycleReady())) { PauseGuest(*session,*context,0x104,false); return ExceptionContinueExecution; }
+                if(boundary || (session->grouped && !session->parallelTurn && !session->signalDepth && PoolSignalsAllowed(*session->process)) || (session->peers && session->dispatchCalls>=NativeSyscallQuantum) || (session->backend && session->backend->LifecycleReady())) { PauseGuest(*session,*context,0x104,false); return ExceptionContinueExecution; }
                 if (!DeliverWaitSignal(*session, *context,frame.rax==static_cast<std::uint64_t>(-4LL))) { LeaveGuest(*session, *context); return ExceptionContinueExecution; }
+                if(session->process->job->stopped){PauseGuest(*session,*context,0x104,false);return ExceptionContinueExecution;}
                 if (session->fsEnabled) MocoNativeWriteFsBase(session->guestFs);
                 return ExceptionContinueExecution;
             }
@@ -405,15 +464,24 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
     } else {
         if (RecoverLostFs(*session,*exception,*context,observedFs)) return ExceptionContinueExecution;
         session->result.faultCode = exception->ExceptionCode;
+        {char message[256];std::snprintf(message,sizeof message,"M18 native fault code=%08lx rip=%llx address=%llx flags=%lx",exception->ExceptionCode,static_cast<unsigned long long>(context->Rip),static_cast<unsigned long long>(exception->NumberParameters>=2?exception->ExceptionInformation[1]:0),exception->ExceptionFlags);
+            diagnostics::Emit("native",message);
+#ifdef MOCO_LKL_CONSOLE_PROBE
+            std::fprintf(stderr,"%s\n",message);std::fflush(stderr);
+            std::fprintf(stderr,"FAULT_REG rcx=%llx rdx=%llx r8=%llx rax=%llx r9=%llx rbp=%llx\n",context->Rcx,context->Rdx,context->R8,context->Rax,context->R9,context->Rbp);
+            for(auto frame=context->Rbp;frame;){MEMORY_BASIC_INFORMATION info{};if(!VirtualQuery(reinterpret_cast<void*>(frame),&info,sizeof info) || info.State!=MEM_COMMIT || (info.Protect&(PAGE_GUARD|PAGE_NOACCESS)) || frame+16>reinterpret_cast<ULONG_PTR>(info.BaseAddress)+info.RegionSize)break;auto values=reinterpret_cast<const ULONG_PTR*>(frame);std::fprintf(stderr,"FAULT_FRAME %llx\n",static_cast<unsigned long long>(values[1]));if(values[0]<=frame || values[0]-frame>1048576)break;frame=values[0];}std::fflush(stderr);
+
+#endif
+        }
         session->result.faultInstruction = context->Rip;
         session->result.faultExpectedFs=session->guestFs; session->result.faultObservedFs=observedFs;
         if (exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && exception->NumberParameters >= 2)
             session->result.faultAddress = exception->ExceptionInformation[1];
         const unsigned signal = exception->ExceptionCode == EXCEPTION_ACCESS_VIOLATION ?
             (session->memory.FileBusAddress(session->result.faultAddress) ? 7u : 11u) :
-            (exception->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION ? 4u : 0u);
+            (exception->ExceptionCode == EXCEPTION_ILLEGAL_INSTRUCTION ? 4u : exception->ExceptionCode==EXCEPTION_INT_DIVIDE_BY_ZERO||exception->ExceptionCode==EXCEPTION_INT_OVERFLOW?8u:exception->ExceptionCode==EXCEPTION_BREAKPOINT||exception->ExceptionCode==EXCEPTION_SINGLE_STEP?5u:0u);
         if (signal && session->process->Actions()[signal-1].handler > 1 && !(session->process->mask & NativeProcessState::Bit(signal))) {
-            session->process->pending |= NativeProcessState::Bit(signal);
+            NativeSignalInfo info;info.code=signal==11?(session->memory.MappedAddress(session->result.faultAddress)?2:1):signal==7?2:1;info.address=signal==4||signal==5||signal==8?reinterpret_cast<std::uintptr_t>(exception->ExceptionAddress):session->result.faultAddress;if(exception->ExceptionCode==EXCEPTION_SINGLE_STEP)info.code=2;session->process->QueueInfo(signal,info);
             if (DeliverSignal(*session, *context)) {
                 if (session->fsEnabled) MocoNativeWriteFsBase(session->guestFs);
                 return ExceptionContinueExecution;
@@ -425,6 +493,7 @@ EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception, void*, CONTEXT* 
     LeaveGuest(*session, *context);
     return ExceptionContinueExecution;
 }
+EXCEPTION_DISPOSITION GuestHandler(EXCEPTION_RECORD* exception,void* frame,CONTEXT* context,DISPATCHER_CONTEXT* dispatcher){try{return GuestHandlerImpl(exception,frame,context,dispatcher);}catch(...){NativeDispatchRouter* router=nullptr;std::memcpy(&router,dispatcher->HandlerData,sizeof router);auto session=router?static_cast<Session*>(router->Current()):nullptr;if(!session)return ExceptionContinueSearch;session->result.status=-12;LeaveGuest(*session,*context);return ExceptionContinueExecution;}}
 struct Registration {
     std::vector<RUNTIME_FUNCTION> functions;
     bool registered = false;
@@ -439,10 +508,16 @@ struct NativeProgram {
     std::map<std::uint64_t,SoftwareFsInstruction> fsSites;
     std::vector<std::pair<std::uint64_t,std::uint64_t>> executable;
     std::vector<RUNTIME_FUNCTION> functions;
+    NativeElfArguments arguments;
+    NativeProcSources sources;
+    std::uint64_t argAddress=0,argBytes=0;
+    std::string Comm()const {auto name=arguments.execPath.empty()?(arguments.argv.empty()?"native":arguments.argv[0]):arguments.execPath;return name.substr(name.find_last_of('/')==std::string::npos?0:name.find_last_of('/')+1,15);}
 };
 std::shared_ptr<NativeProgram> CaptureProgram(Session& session, Registration& registration, std::uint64_t entry)
 {
     auto program=std::make_shared<NativeProgram>();
+    program->arguments=session.arguments;program->argAddress=session.argAddress;program->argBytes=session.argBytes;
+    if(session.backend){ProcElfSources(session.backend->PinProcFile(program->arguments.execPath),0,program->arguments.auxPhdr,program->sources);if(program->arguments.auxBase)ProcElfSources(session.backend->PinProcFile(MuslInterpreter),program->arguments.auxBase,0,program->sources);}
     program->entry=entry; program->initialWords=session.state.initialWords; program->wordCount=session.state.wordCount;
     program->argv0=session.state.argv0; program->signalThunk=session.signalThunk;
     program->tlsThunk=session.tlsThunk; program->tlsData=session.tlsData;
@@ -466,30 +541,38 @@ struct FutexWait {
 // One authoritative snapshot per process VM; all its cooperative threads share it.
 struct NativeVm {
     std::uint32_t id=0;
+    std::uint64_t deadCpu=0,deadSwitches=0,peakKiB=0;
+    NativeUsage children;
     NativeRegion::Image image;
     NativeMappings::Image mappings;
     std::uint64_t stackLow=0;
     std::vector<unsigned char> stack;
+    std::shared_ptr<const NativeProcMaps> procMaps;
 };
 struct NativeTask {
     std::shared_ptr<NativeProgram> program;
     bool start=false;
+    std::uint64_t cpu=0,startTick=0,switches=0,dispatches=0,serviceCalls=0;
+    NativeUsage finalUsage;
+    unsigned accountingRequest=0;
+    struct SignalWait {bool active=false;std::uint64_t mask=0,info=0,deadline=UINT64_MAX;} signalWait;
     std::unique_ptr<UserSyscallBackend> owned;
     UserSyscallBackend* backend = nullptr;
     std::uint32_t pid = 0, parent = 0, waitCode = 0;
-    bool zombie = false, waiting = false, noHang = false, ioBlocked = false, suspended = false;
+    bool zombie = false, waiting = false, noHang = false, ioBlocked = false, suspended = false,serialTurn=false;
+    std::uint32_t vforkChild=0;std::shared_ptr<NativeProgram> vforkProgram;
     std::uint64_t suspendMask=0,waitMask=0;
     bool waitMaskActive=false;
     std::int32_t waitPid = -1;
-    std::uint32_t waitGroup=0;
+    std::uint32_t waitGroup=0,waitFlags=0;
     NativeProcessState identity;
     FutexWait futex;
-    std::uint64_t waitStatus = 0;
+    std::uint64_t waitStatus = 0,waitUsage=0;
     CONTEXT context{};
     std::shared_ptr<NativeVm> vm=std::make_shared<NativeVm>();
     std::uint64_t stackBase=0,stackLimit=0;
     std::uint64_t fs = 0;
-    std::array<Session::SignalFrame,8> signals{};
+    std::array<Session::SignalFrame,NativeSignalDepth> signals{};
     std::size_t depth = 0;
 };
 struct CloneRequest {
@@ -533,7 +616,7 @@ std::int64_t FutexExpired(const NativeTask& task,bool& expired)
 }
 std::int64_t DecodeClone(unsigned number,const NativeTask& task,Session& session,CloneRequest& request)
 {
-    if (number==57) return 0;
+    if (number==57 || number==58) return 0;
     const auto& context=task.context;
     std::uint64_t signal,stack,stackSize=0;
     if (number==56) {
@@ -554,10 +637,11 @@ std::int64_t DecodeClone(unsigned number,const NativeTask& task,Session& session
         if ((args[8] && !args[9]) || (!args[8] && args[9]) || args[9]>32) return -22;
         if (args[8] || args[9]) return -95;
     }
+    if((request.flags&0x08000000)&&(request.flags&(0x10000|0x40000)))return -22;
     if ((request.flags&0x800) && !(request.flags&0x100)) return -22; // SIGHAND requires VM
     if ((request.flags&0x10000) && ((request.flags&0x900)!=0x900)) return -22; // THREAD requires VM|SIGHAND
     const bool thread=(request.flags&0x10000)!=0;
-    constexpr std::uint64_t supported=0x00080000|0x00100000|0x00200000|0x01000000|0x600;
+    constexpr std::uint64_t supported=0x00080000|0x00100000|0x00200000|0x01000000|0x08000000|0x600;
     constexpr std::uint64_t threadFlags=0x100|0x800|0x10000|0x40000|0x400000;
     if (request.flags&~(supported|(thread ? threadFlags : 0))) return -95;
     if (thread) {
@@ -608,9 +692,53 @@ bool FrozenWord(NativeTask& task,Session& session,std::uint64_t top,std::uint64_
     }
     return false;
 }
+bool BindWorkerTrampolines(Session& session) {
+    if(!session.workerTrampolines.Size()) {
+        std::array<unsigned char,416> code{};const auto imageBase=reinterpret_cast<std::uintptr_t>(session.region.Base());
+        if(!session.region.Read(static_cast<std::size_t>(session.tlsThunk-imageBase),code.data(),code.size()) || !session.workerTrampolines.Allocate(65536) || !session.workerTrampolines.Write(4096+96,code.data(),code.size()))return false;
+        const auto base=reinterpret_cast<std::uintptr_t>(session.workerTrampolines.Base());
+        if(!session.workerTrampolines.RegisterModule({{base+4096+96,base+4096+512}},49152,reinterpret_cast<void*>(&MocoNativeDispatchEntry),&session.dispatchRouter) || !session.workerTrampolines.Protect(4096,4096,NativeRegion::Access::ExecuteRead))return false;
+    }
+    const auto base=reinterpret_cast<std::uintptr_t>(session.workerTrampolines.Base());
+    session.tlsThunk=base+4096+96;session.tlsData=base+32768;session.signalReturnThunk=base+4096+160;return true;
+}
+// Two persistent Windows workers. Only the coordinator owns the task queue.
+class LinuxPairPool {
+ struct Slot {HANDLE thread=nullptr;std::function<void()> work;bool ready=false,done=true;};
+ Slot slots_[2];std::mutex mutex_;std::condition_variable changed_;bool stop_=false;
+ struct Start {LinuxPairPool* pool;unsigned slot;} start_[2];
+ static DWORD WINAPI Entry(void* p){const auto start=*static_cast<Start*>(p);auto& pool=*start.pool;auto& slot=pool.slots_[start.slot];for(;;){std::function<void()> work;{std::unique_lock<std::mutex> lock(pool.mutex_);pool.changed_.wait(lock,[&]{return pool.stop_||slot.ready;});if(pool.stop_)return 0;work=std::move(slot.work);slot.ready=false;}work();{std::lock_guard<std::mutex> lock(pool.mutex_);slot.done=true;pool.changed_.notify_all();}}}
+public:
+ LinuxPairPool(){for(unsigned i=0;i<2;++i){start_[i]={this,i};slots_[i].thread=CreateThread(nullptr,16*1024*1024,Entry,start_+i,STACK_SIZE_PARAM_IS_A_RESERVATION,nullptr);if(!slots_[i].thread){Stop();throw std::bad_alloc();}}}
+ void Stop(){ {std::lock_guard<std::mutex> lock(mutex_);stop_=true;changed_.notify_all();}for(auto& slot:slots_)if(slot.thread){WaitForSingleObjectEx(slot.thread,INFINITE,FALSE);CloseHandle(slot.thread);slot.thread=nullptr;}}
+ ~LinuxPairPool(){Stop();}
+ void Run(std::function<void()> a,std::function<void()> b){std::unique_lock<std::mutex> lock(mutex_);slots_[0].work=std::move(a);slots_[1].work=std::move(b);for(auto& slot:slots_){slot.done=false;slot.ready=true;}changed_.notify_all();changed_.wait(lock,[&]{return slots_[0].done&&slots_[1].done;});}
+};
+struct ParallelTurn {std::unique_ptr<Session> worker;std::shared_ptr<NativeProgram> program;std::uint32_t pid=0;std::uint64_t cpu=0;};
+std::unique_ptr<ParallelTurn> PrepareParallelTurn(Session& root,NativeTask& task){
+ auto turn=std::make_unique<ParallelTurn>();turn->pid=task.pid;turn->program=task.program;turn->worker=std::make_unique<Session>(root.devices,task.backend,root.vm);auto& w=*turn->worker;
+ w.process=task.backend?task.backend->ProcessState():&w.localProcess;w.continuation=task.context;w.guestFs=task.fs;w.signalFrames=task.signals;w.signalDepth=task.depth;
+ w.sites=task.program->sites;w.fsSites=task.program->fsSites;w.executable=task.program->executable;w.signalThunk=task.program->signalThunk;w.tlsThunk=task.program->tlsThunk;w.tlsData=task.program->tlsData;
+ w.state.mainBase=root.state.mainBase;w.state.mainLimit=root.state.mainLimit;w.state.guestBase=task.stackBase;w.state.guestLimit=task.stackLimit;w.normalBase=task.stackBase;w.normalLimit=task.stackLimit;
+ w.state.resumeLow=task.context.Rsp;w.state.resumeContext=&w.continuation;w.state.resumeFs=w.guestFs;w.state.fsEnabled=w.fsEnabled;w.peers=true;w.grouped=true;w.parallelTurn=true;w.result.status=0;
+ if(!w.dispatchStack.Allocate(256*1024+4096)||!w.dispatchStack.Protect(0,4096,NativeRegion::Access::None))throw std::bad_alloc();
+ w.state.dispatchTop=reinterpret_cast<std::uintptr_t>(w.dispatchStack.Base())+w.dispatchStack.Size();w.state.dispatchFunction=reinterpret_cast<std::uintptr_t>(&GuestHandler);
+ if(!BindWorkerTrampolines(w))throw std::bad_alloc();return turn;
+}
+void ExecuteParallelTurn(ParallelTurn& turn,std::uint64_t entry) noexcept {
+ auto& w=*turn.worker;auto clock=[](){FILETIME c{},e{},k{},u{};GetThreadTimes(GetCurrentThread(),&c,&e,&k,&u);return (std::uint64_t(k.dwHighDateTime)<<32)+k.dwLowDateTime+(std::uint64_t(u.dwHighDateTime)<<32)+u.dwLowDateTime;};
+ diagnostics::Emit("executor","pool_start linux_tid="+std::to_string(turn.pid)+"; rip="+std::to_string(w.continuation.Rip)+"; fs="+std::to_string(w.guestFs));w.hostFs=w.fsEnabled?MocoNativeReadFsBase():0;FsRestore restore{w};const auto before=clock();
+ try{if(w.fsEnabled&&!NativeFsAvailable())throw std::runtime_error("worker FS unavailable");NativeExecutionBinding execution(w,w.vmBarrier);NativeDispatchRouter::Binding binding(w.dispatchRouter,w);MocoNativeEnter(entry,&w.state);if(w.state.resumeError)w.result.status=-14;const auto tib=reinterpret_cast<NT_TIB*>(NtCurrentTeb());if(reinterpret_cast<std::uintptr_t>(tib->StackBase)!=w.state.hostBase || reinterpret_cast<std::uintptr_t>(tib->StackLimit)!=w.state.hostLimit){w.result.status=-5;w.result.hostError=ERROR_BAD_STACK;}}catch(...){w.result.status=-5;}
+ turn.cpu=clock()-before;diagnostics::Emit("executor","pool_worker host_tid="+std::to_string(GetCurrentThreadId())+"; linux_tid="+std::to_string(turn.pid)+"; request="+std::to_string(w.request)+"; deferred="+std::to_string(w.signalCall)+"; native_fs="+std::to_string(w.fsEnabled)+"; software_tls="+std::to_string(w.result.softwareTlsInstructions));
+}
+void ApplyParallelTurn(Session& root,ParallelTurn& turn){auto& w=*turn.worker;auto total=root.result;root.result=w.result;
+ root.result.syscallCount+=total.syscallCount;root.result.yieldCount+=total.yieldCount;root.result.preemptionCount+=total.preemptionCount;root.result.tlsRecoveries+=total.tlsRecoveries;root.result.softwareTlsInstructions+=total.softwareTlsInstructions;root.result.resumeCount=total.resumeCount+1;root.result.execCount=total.execCount;root.result.vmSnapshotBytes=total.vmSnapshotBytes;root.result.vmPeakSnapshotBytes=total.vmPeakSnapshotBytes;
+ root.continuation=w.continuation;root.guestFs=w.guestFs;root.signalFrames=w.signalFrames;root.signalDepth=w.signalDepth;root.yielded=w.yielded;root.exitGroup=w.exitGroup;root.request=w.request;root.clearedTid=w.clearedTid;root.dispatchCalls=w.dispatchCalls;
+ root.signalCall=w.signalCall;root.suspendMask=w.suspendMask;root.waitMaskActive=w.waitMaskActive;root.waitMask=w.waitMask;root.waitPid=w.waitPid;root.waitStatus=w.waitStatus;root.waitOptions=w.waitOptions;root.waitUsage=w.waitUsage;
+}
 NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration& registration)
 {
-    diagnostics::Emit("executor","task_limit="+std::to_string(NativeTaskLimit)+"; fork_snapshot_budget="+std::to_string(NativeSnapshotBudget)+"; scheduling=cooperative");
+    diagnostics::Emit("executor","task_limit="+std::to_string(NativeTaskLimit)+"; fork_snapshot_budget="+std::to_string(NativeSnapshotBudget)+"; scheduling=timed-execute-revocation; quantum_ms=8");
     std::array<std::unique_ptr<NativeTask>,NativeTaskLimit> tasks;
     tasks[0]=std::make_unique<NativeTask>();
     tasks[0]->backend=session.backend; tasks[0]->pid=session.process->pid;
@@ -619,13 +747,18 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
     tasks[0]->vm->stackLow=session.state.mainBase;
     tasks[0]->stackBase=session.state.mainBase; tasks[0]->stackLimit=session.state.mainLimit;
     const auto rootVm=tasks[0]->vm;
+    UserSyscallBackend* const rootBackend=session.backend;
     auto processOf=[](NativeTask& task) -> NativeProcessState& {
         auto state=task.backend ? task.backend->ProcessState() : nullptr;
         return state ? *state : task.identity;
     };
     tasks[0]->program=CaptureProgram(session,registration,entry);
     auto activeProgram=tasks[0]->program;
+    if(session.process->comm.empty())session.process->comm=activeProgram->Comm();
     std::size_t current=0;
+    std::unique_ptr<LinuxPairPool> pool;
+    NativePreemptionClock preemptionClock;
+    std::array<std::unique_ptr<ParallelTurn>,NativeTaskLimit> completed;
     std::uint32_t nextPid=session.process->pid+1;
     auto vmBytes=[](const NativeVm& vm) {
         std::uint64_t bytes=vm.image.bytes.size()+vm.stack.size();
@@ -637,11 +770,17 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         return bytes;
     };
     auto save = [&](NativeTask& task) {
+        NativeVmBarrier::Lease mutation(session.vmBarrier,true);
         task.context=session.continuation;
         task.waitMaskActive=session.waitMaskActive; task.waitMask=session.waitMask;
         task.fs=session.guestFs; task.signals=session.signalFrames; task.depth=session.signalDepth;
         if (task.context.Rsp>=session.state.mainLimit && task.context.Rsp<=session.state.mainBase)
-            task.vm->stackLow=task.context.Rsp;
+            task.vm->stackLow=(std::min)(task.vm->stackLow,task.context.Rsp);
+        // A peer may already have advanced the VM's main stack in a completed
+        // pool turn which has not yet been replayed. Capture that live extent
+        // before another VM can reuse the physical stack reservation.
+        for(std::size_t i=0;i<completed.size();++i)if(completed[i]&&tasks[i]&&tasks[i]->vm==task.vm){const auto sp=completed[i]->worker->continuation.Rsp;if(sp>=session.state.mainLimit&&sp<=session.state.mainBase)task.vm->stackLow=(std::min)(task.vm->stackLow,sp);}
+        for(std::size_t i=0;i<session.signalDepth;++i){const auto sp=session.signalFrames[i].context.Rsp;if(sp>=session.state.mainLimit&&sp<=session.state.mainBase)task.vm->stackLow=(std::min)(task.vm->stackLow,sp);}
         task.vm->stack.resize(static_cast<std::size_t>(session.state.mainBase-task.vm->stackLow));
         if (!task.vm->stack.empty()) std::memcpy(task.vm->stack.data(),reinterpret_cast<void*>(task.vm->stackLow),task.vm->stack.size());
         if (!session.region.Capture(task.vm->image)) return std::int64_t(-12);
@@ -660,6 +799,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         return error;
     };
     auto load = [&](NativeTask& task) {
+        NativeVmBarrier::Lease mutation(session.vmBarrier,true);
         if (registration.registered && activeProgram!=task.program) {
             RtlDeleteFunctionTable(registration.functions.data()); registration.registered=false;
         }
@@ -672,7 +812,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             if (!registration.registered) return false;
         }
         activeProgram=task.program;
-        session.sites=task.program->sites;session.fsSites=task.program->fsSites; session.executable=task.program->executable; session.signalThunk=task.program->signalThunk;
+        session.sites=task.program->sites;session.fsSites=task.program->fsSites; session.executable=task.program->executable; session.signalThunk=task.program->signalThunk;session.signalReturnThunk=session.signalThunk+128;
         session.tlsThunk=task.program->tlsThunk; session.tlsData=task.program->tlsData;
         session.state.initialWords=task.program->initialWords; session.state.wordCount=task.program->wordCount;
         session.state.argv0=task.program->argv0;
@@ -684,26 +824,47 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         session.guestFs=task.fs; session.signalFrames=task.signals; session.signalDepth=task.depth;
         session.state.resumeLow=task.context.Rsp;
         session.state.resumeSize=0;
-        session.state.guestBase=task.stackBase; session.state.guestLimit=task.stackLimit;
+        session.normalBase=task.stackBase;session.normalLimit=task.stackLimit;SignalBounds(session);
         return true;
     };
+    auto usageOf=[&](const std::shared_ptr<NativeVm>& vm){NativeUsage usage;usage.cpu=vm->deadCpu;usage.switches=vm->deadSwitches;usage.peakKiB=vm->peakKiB;for(const auto& peer:tasks)if(peer&&peer->vm==vm){usage.cpu+=peer->cpu;usage.switches+=peer->switches;}return usage;};
+    auto usageOut=[&](std::uint64_t address,const NativeUsage& usage){const auto data=usage.Abi();return !address||session.memory.CopyOut(address,data.data(),sizeof data);};
     auto statusOut = [&](NativeTask&, std::uint64_t address, std::uint32_t status) {
         if (!address) return true;
         return session.memory.CopyOut(address,&status,sizeof(status));
     };
+    auto finishAccounting=[&](NativeTask& active){
+        if(active.accountingRequest==98){
+                NativeUsage usage;std::int64_t error=0;const auto who=static_cast<std::int32_t>(active.context.Rdi);
+                if(who==0)usage=usageOf(active.vm);else if(who==-1)usage=active.vm->children;else if(who==1)usage={active.cpu,active.vm->peakKiB,active.switches};else error=-22;
+                if(!error&&!usageOut(active.context.Rsi,usage))error=-14;
+                if(!active.context.Rsi&&!error)error=-14;active.context.Rax=static_cast<std::uint64_t>(error);
+            } else {
+                const auto own=usageOf(active.vm);const auto& children=active.vm->children;const std::array<std::int64_t,4> values{{static_cast<std::int64_t>(own.cpu/100000),0,static_cast<std::int64_t>(children.cpu/100000),0}};
+                active.context.Rax=active.context.Rdi&&!session.memory.CopyOut(active.context.Rdi,values.data(),sizeof values)?static_cast<std::uint64_t>(-14LL):session.devices.proc->Ticks();
+
+        }active.accountingRequest=0;
+    };
     auto wait = [&](NativeTask& task) {
         bool found=false;
-        for (std::size_t i=1;i<tasks.size();++i) if (tasks[i] && tasks[i]->parent==task.pid && tasks[i]->pid==tasks[i]->vm->id &&
+        for (std::size_t i=1;i<tasks.size();++i) if (tasks[i] && tasks[i]->parent==processOf(task).ProcessId() && tasks[i]->pid==tasks[i]->vm->id &&
             (task.waitPid==-1 || task.waitPid==static_cast<std::int32_t>(tasks[i]->pid) ||
              (task.waitPid<=0 && processOf(*tasks[i]).groupId==task.waitGroup))) {
             found=true;
-            if (!tasks[i]->zombie) continue;
-            if (!statusOut(task,task.waitStatus,tasks[i]->waitCode)) task.context.Rax=static_cast<std::uint64_t>(-14LL);
-            else { task.context.Rax=tasks[i]->pid; tasks[i].reset(); }
+            auto& child=*tasks[i];auto& job=*processOf(child).job;
+            if (!child.zombie){
+                const bool event=(job.event==0xffff && (task.waitFlags&8)) || ((job.event&0xff)==0x7f && (task.waitFlags&2));
+                if(!event)continue;
+                if(!usageOut(task.waitUsage,usageOf(child.vm))||!statusOut(task,task.waitStatus,job.event))task.context.Rax=static_cast<std::uint64_t>(-14LL);
+                else {task.context.Rax=child.pid;job.event=0;}
+                task.waiting=false;return;
+            }
+            if (!usageOut(task.waitUsage,child.finalUsage)||!statusOut(task,task.waitStatus,tasks[i]->waitCode)) task.context.Rax=static_cast<std::uint64_t>(-14LL);
+            else { task.vm->children.Add(child.finalUsage);task.context.Rax=tasks[i]->pid; tasks[i].reset(); }
             task.waiting=false; return;
         }
         if (!found) { task.context.Rax=static_cast<std::uint64_t>(-10LL); task.waiting=false; }
-        else if (task.noHang) { task.context.Rax=0; task.waiting=false; }
+        else if (task.noHang) { task.context.Rax=usageOut(task.waitUsage,{})?0:static_cast<std::uint64_t>(-14LL); task.waiting=false; }
     };
     std::uint64_t futexSequence=0;
     auto wakeFutex=[&](const FutexKey& key,std::int32_t count,std::uint32_t bits) {
@@ -719,8 +880,59 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         }
         return woke;
     };
+    auto proc=session.devices.proc;
+    auto cpuClock=[] {FILETIME c{},e{},k{},u{};if(!GetThreadTimes(GetCurrentThread(),&c,&e,&k,&u))return std::uint64_t(0);return (std::uint64_t(k.dwHighDateTime)<<32)+k.dwLowDateTime+(std::uint64_t(u.dwHighDateTime)<<32)+u.dwLowDateTime;};
+    bool cpuActive=false;
+    std::uint64_t cpuMark=0,totalCpu=proc->Snapshot()->cpu,poolCpu1=0;
+    auto charge=[&]{if(cpuActive){const auto now=cpuClock();const auto delta=now>=cpuMark?now-cpuMark:0;tasks[current]->cpu+=delta;totalCpu+=delta;cpuMark=now;}};
+    tasks[0]->startTick=proc->Ticks();
+    session.meter=[&]{auto& vm=*tasks[current]->vm;const auto bytes=session.region.Size()+session.mainStack.Size()+session.memory.ProcBytes();vm.peakKiB=(std::max)(vm.peakKiB,(bytes+1023)/1024);};
+    session.meter();
+    session.discardSignal=[&](unsigned n){for(auto& t:tasks)if(t&&t->vm==tasks[current]->vm)processOf(*t).DiscardSignal(n);};
+    proc->collect=[&]{
+        charge();session.meter();NativeProcSnapshot snap;snap.ticks=proc->Ticks();snap.cpu=totalCpu;snap.cpu1=poolCpu1;snap.cpus=pool?2:1;
+        std::vector<const NativeVm*> seen;
+        for(const auto& task:tasks)if(task){
+            auto& p=processOf(*task);NativeProcTask t;t.tid=task->pid;t.tgid=p.ProcessId();t.parent=p.parentPid;t.group=p.groupId;t.session=p.sessionId;t.uid=p.uid;
+            t.state=task->zombie?'Z':p.job->stopped?'T':(task->vforkChild||task->waiting||task->ioBlocked||task->suspended||task->signalWait.active||task->futex.blocked)?'S':'R';
+            const bool details=proc->detailsPid==t.tid||proc->detailsPid==t.tgid;
+            if(task->backend)t.files=task->backend->ProcFiles(details);
+            if(details&&!task->zombie){
+                auto maps=std::make_shared<NativeProcMaps>();
+                if(task->vm==tasks[current]->vm){ProcImageMaps(reinterpret_cast<std::uintptr_t>(session.region.Base()),session.region.ProcAccess(),task->program->sources,"[moco-image]",*maps);session.memory.ProcMaps(*maps);}
+                else {ProcImageMaps(task->vm->image.address,task->vm->image.access,task->program->sources,"[moco-image]",*maps);NativeMappings::ProcMaps(task->vm->mappings,*maps);}
+                if(session.mainStack.Size())ProcImageMaps(reinterpret_cast<std::uintptr_t>(session.mainStack.Base()),session.mainStack.ProcAccess(),{},"[stack]",*maps);
+                std::sort(maps->begin(),maps->end(),[](const NativeProcMap& a,const NativeProcMap& b){return a.low<b.low;});task->vm->procMaps=std::move(maps);
+            }
+            t.maps=task->vm->procMaps;
+            t.peakKiB=task->vm->peakKiB;t.childCpu=task->vm->children.cpu;t.switches=task->switches;if(t.tid==t.tgid)t.retiredSwitches=task->vm->deadSwitches;
+            t.dispatches=task->dispatches;t.serviceCalls=task->serviceCalls;t.cpu=task->cpu;t.start=task->startTick;t.exitCode=task->waitCode;
+            const auto& args=task->program->arguments;t.exe=args.execPath;
+            t.comm=t.exe.empty()?(args.argv.empty()?"native":args.argv[0]):t.exe;t.comm=t.comm.substr(t.comm.find_last_of('/')==std::string::npos?0:t.comm.find_last_of('/')+1,15);
+            if(!p.comm.empty())t.comm=p.comm;
+            if(t.tid==t.tgid)t.retiredCpu=task->vm->deadCpu;
+            const auto& program=*task->program;
+            if(!task->zombie && program.argBytes && program.argBytes<=8192){
+                t.cmdline.resize(static_cast<std::size_t>(program.argBytes));
+                if(task->vm==tasks[current]->vm){if(!session.memory.CopyIn(&t.cmdline[0],program.argAddress,t.cmdline.size()))t.cmdline.clear();}
+                else {const auto& image=task->vm->image;const auto offset=program.argAddress-image.address;if(program.argAddress<image.address || offset>image.bytes.size() || t.cmdline.size()>image.bytes.size()-offset)t.cmdline.clear();else std::memcpy(&t.cmdline[0],image.bytes.data()+offset,t.cmdline.size());}
+            }
+            if(!task->zombie){
+                if(task->vm==tasks[current]->vm){t.bytes=session.region.Size()+session.mainStack.Size()+session.memory.ProcBytes();}
+                else {t.bytes=task->vm->image.bytes.size()+session.mainStack.Size();for(const auto& m:task->vm->mappings.mappings)t.bytes+=4096*std::count(m.present.begin(),m.present.end(),1);}
+                t.pages=t.bytes/4096;
+                if(std::find(seen.begin(),seen.end(),task->vm.get())==seen.end()){snap.bytes+=t.bytes;seen.push_back(task->vm.get());}
+            }
+            t.threads=0;for(const auto& peer:tasks)if(peer&&processOf(*peer).ProcessId()==t.tgid)++t.threads;
+            if(p.controllingTerminal && p.controllingTerminal->session==p.sessionId){const auto d=p.controllingTerminal->device;t.tty=static_cast<unsigned>(d);t.foreground=p.controllingTerminal->foreground;}
+            snap.tasks.push_back(std::move(t));
+        }
+        proc->Publish(std::move(snap));
+    };
+    struct ProcScope {Session& session;std::shared_ptr<NativeProcView> view;std::uint64_t& cpu;std::uint64_t& cpu1;std::unique_ptr<LinuxPairPool>& pool;~ProcScope(){session.meter={};session.discardSignal={};view->collect={};NativeProcSnapshot s;s.ticks=view->Ticks();s.cpu=cpu;s.cpu1=cpu1;s.cpus=pool?2:1;view->Publish(std::move(s));}} procScope{session,proc,totalCpu,poolCpu1,pool};
     bool resume=false, terminated=false;
     for (;;) {
+        for(std::size_t i=0;i<tasks.size();++i)if(completed[i]&&(!tasks[i]||tasks[i]->zombie||tasks[i]->pid!=completed[i]->pid||tasks[i]->program!=completed[i]->program))completed[i].reset();
         if(session.backend) session.backend->ServiceLifecycle(session.memory);
         session.state.resumeContext=resume ? &session.continuation : nullptr;
         session.state.resumeBytes=nullptr;
@@ -732,14 +944,43 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
         for (const auto& peer:tasks) if(peer && !peer->zombie && peer.get()!=tasks[current].get() && peer->vm==tasks[current]->vm) session.grouped=true;
         if (session.backend) session.backend->SetCooperative(true);
         if (!terminated) {
+            auto eligible=[&](std::size_t i){if(!tasks[i]||tasks[i]->zombie||tasks[i]->vforkChild||tasks[i]->start||tasks[i]->serialTurn||completed[i]||tasks[i]->waiting||tasks[i]->ioBlocked||tasks[i]->futex.blocked||tasks[i]->suspended||tasks[i]->signalWait.active||tasks[i]->depth||!tasks[i]->backend)return false;auto* p=tasks[i]->backend->ProcessState();if(!p||p->job->stopped||PendingDelivery(*p))return false;unsigned live=0;for(const auto& other:tasks)if(other&&!other->zombie&&other->vm==tasks[i]->vm)++live;if(live>2&&tasks[i]->pid==tasks[i]->vm->id)return false;return PoolSignalsAllowed(*p);};
+            std::size_t peer=tasks.size();
+            if(!completed[current]&&resume&&eligible(current))for(std::size_t i=0;i<tasks.size();++i)if(i!=current&&eligible(i)&&tasks[i]->vm==tasks[current]->vm&&tasks[i]->program==tasks[current]->program){peer=i;break;}
+            if(peer<tasks.size()){
+                if(!pool)pool=std::make_unique<LinuxPairPool>();
+                auto a=PrepareParallelTurn(session,*tasks[current]);auto b=PrepareParallelTurn(session,*tasks[peer]);
+                auto attachWake=[&](ParallelTurn& turn,NativeTask& task){turn.worker->parallelWake=[&,target=&task](const X64SyscallFrame& f){FutexKey key;const auto error=FutexAddress(*target,session,f.rdi,(f.rsi&0x80)!=0,key,nullptr);return error?error:wakeFutex(key,static_cast<std::int32_t>(f.rdx),UINT32_MAX);};};
+                attachWake(*a,*tasks[current]);attachWake(*b,*tasks[peer]);
+                ++tasks[current]->dispatches;++tasks[peer]->dispatches;
+                {NativePreemptionTurn preempt(session,preemptionClock);a->worker->preemption=&preemptionClock;b->worker->preemption=&preemptionClock;
+                pool->Run([&]{ExecuteParallelTurn(*a,tasks[current]->program->entry);},[&]{ExecuteParallelTurn(*b,tasks[peer]->program->entry);});}
+                tasks[current]->cpu+=a->cpu;tasks[peer]->cpu+=b->cpu;totalCpu+=a->cpu+b->cpu;poolCpu1+=b->cpu;
+                completed[current]=std::move(a);completed[peer]=std::move(b);
+                diagnostics::Emit("executor","parallel_pair=2; same_vm=1");
+            }
+            if(completed[current]){tasks[current]->serviceCalls+=completed[current]->worker->dispatchCalls;ApplyParallelTurn(session,*completed[current]);completed[current].reset();}
+            else {
+                tasks[current]->serialTurn=false;
+
             if (session.fsEnabled) MocoNativeWriteFsBase(session.guestFs);
-            MocoNativeEnter(tasks[current]->program->entry,&session.state);
+            proc->Refresh(tasks[current]->pid);cpuMark=cpuClock();cpuActive=true;
+            if(!BindWorkerTrampolines(session)){session.result.status=-12;break;}
+            session.dispatchCalls=0;++tasks[current]->dispatches;
+            {NativePreemptionTurn preempt(session,preemptionClock);
+            NativeExecutionBinding execution(session,session.vmBarrier);
+            NativeDispatchRouter::Binding binding(session.dispatchRouter,session);
+            MocoNativeEnter(tasks[current]->program->entry,&session.state);}
+            tasks[current]->serviceCalls+=session.dispatchCalls;
+            charge();cpuActive=false;
             const auto tib=reinterpret_cast<NT_TIB*>(NtCurrentTeb());
             if (reinterpret_cast<std::uintptr_t>(tib->StackBase)!=session.state.hostBase || reinterpret_cast<std::uintptr_t>(tib->StackLimit)!=session.state.hostLimit) {
                 session.result.status=-5; session.result.hostError=ERROR_BAD_STACK; break;
             }
             if (session.state.resumeError) { session.result.status=-14; break; }
             if (resume) ++session.result.resumeCount;
+
+            }
         }
         terminated=false;
         if (!session.yielded) {
@@ -761,41 +1002,47 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             for(const auto& peer:tasks) if(peer && peer.get()!=&ending && !peer->zombie && peer->vm==vm) remaining=true;
             const auto code=session.result.terminationSignal ? session.result.terminationSignal :
                 (session.result.status ? (session.result.faultCode==EXCEPTION_ILLEGAL_INSTRUCTION ? 4u : 11u) : session.result.exitCode<<8);
+            diagnostics::Emit("executor","task_exit tid="+std::to_string(ending.pid)+"; status="+std::to_string(session.result.status)+"; wait="+std::to_string(code));
             if(wholeGroup || !remaining) {
                 if(vm==rootVm) break;
                 NativeTask* leader=nullptr;
                 for(auto& peer:tasks) if(peer && peer->vm==vm && peer->pid==vm->id) leader=peer.get();
                 if(!leader) { session.result.status=-5; break; }
+                for(auto& orphan:tasks)if(orphan && orphan->vm!=vm && orphan->parent==leader->pid){orphan->parent=tasks[0]->pid;processOf(*orphan).parentPid=tasks[0]->pid;}
+                leader->finalUsage=usageOf(vm);leader->finalUsage.Add(vm->children);
                 const auto parentPid=leader->parent;
                 leader->identity=processOf(*leader);
                 for(auto& peer:tasks) if(peer && peer->vm==vm) {
-                    if(peer->backend) peer->backend->CancelIo();
+                    processOf(*peer).ClearPending(true);if(peer->backend) peer->backend->CancelIo();
                     peer->zombie=true; peer->owned.reset(); peer->backend=nullptr;
                 }
                 leader->waitCode=code;
                 bool autoReap=false;
-                for(auto& peer:tasks) if(peer && peer->pid==parentPid && peer->backend) {
+                for(auto& peer:tasks) if(peer && processOf(*peer).ProcessId()==parentPid && peer->backend) {
                     auto& parent=processOf(*peer);
                     autoReap=parent.Actions()[16].handler==1 || (parent.Actions()[16].flags&2)!=0;
                     if(parent.Actions()[16].handler!=1)parent.QueueSignal(17,leader->pid,leader->identity.uid,(code&127)?2:1,true,(code&127)?int(code&127):int((code>>8)&255));
+                    break;
                 }
-                for(auto& peer:tasks) if(peer && peer->vm==vm && (peer.get()!=leader || autoReap)) peer.reset();
+                for(auto& peer:tasks) if(peer && peer->vm==vm && (peer.get()!=leader || autoReap)){if(peer.get()!=leader)vm->deadCpu+=peer->cpu;vm->deadSwitches+=peer->switches;peer.reset();}
                 vm->image={}; vm->mappings={}; vm->stack.clear();
             } else {
-                ending.identity=processOf(ending);
+                processOf(ending).ClearPending();ending.identity=processOf(ending);
                 if(ending.backend) ending.backend->CancelIo();
                 ending.zombie=true; ending.owned.reset(); ending.backend=nullptr;
-                if(ending.pid!=vm->id) tasks[current].reset();
+                if(ending.pid!=vm->id){vm->deadCpu+=ending.cpu;vm->deadSwitches+=ending.switches;tasks[current].reset();}
             }
             session.result.status=0; session.result.exitCode=0; session.result.terminationSignal=0;
             session.result.faultCode=0; session.result.faultAddress=session.result.faultInstruction=0;
             session.result.faultExpectedFs=session.result.faultObservedFs=0;
         } else {
             // Preserve the inexpensive single-process yield path.
-            if (!session.peers && session.request==24) { resume=true; SwitchToThread(); continue; }
-            auto& active=*tasks[current];
+            if (!session.peers && session.request==24) { ++tasks[current]->switches;resume=true; SwitchToThread(); continue; }
+            auto& active=*tasks[current];++active.switches;
             const auto captured=save(active);
             if (captured) { session.result.status=captured; break; }
+            if(session.request==0x105)active.serialTurn=true;
+            if(session.request==0x106)diagnostics::Emit("executor","preempt tid="+std::to_string(active.pid)+"; quantum_ms="+std::to_string(NativePreemptionClock::QuantumMs)+"; syscalls="+std::to_string(session.dispatchCalls));
             active.ioBlocked=session.request==0x100;
             if (session.request==202) {
                 const auto& context=active.context;
@@ -854,10 +1101,9 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             } else if (session.request==130) {
                 active.suspended=true; active.suspendMask=session.suspendMask;
                 active.context.Rax=static_cast<std::uint64_t>(-4LL);
-            } else if (session.request==57 || session.request==56 || session.request==435) {
+            } else if (session.request==57 || session.request==58 || session.request==56 || session.request==435) {
                 CloneRequest clone;
                 auto decoded=DecodeClone(session.request,active,session,clone);
-                if (!decoded && !(clone.flags&0x10000) && (session.grouped || processOf(active).pid!=processOf(active).ProcessId())) decoded=-95;
                 std::size_t slot=1;
                 while (slot<tasks.size() && tasks[slot]) ++slot;
                 if(!decoded && !(clone.flags&0x10000) && !NativeSnapshotFits(snapshotBytes(),vmBytes(*active.vm)))decoded=-11;
@@ -865,18 +1111,18 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                 std::int64_t error=decoded ? decoded : (slot<tasks.size() ? -38 : -11);
                 if (!decoded && slot<tasks.size() && active.backend) {
                     try {
-                        auto child=std::make_unique<NativeTask>();
+                        auto child=std::make_unique<NativeTask>();child->startTick=proc->Ticks();
                         child->program=active.program;
                         child->context=active.context; child->context.Rax=0;
                         child->vm=(clone.flags&0x10000) ? active.vm : std::make_shared<NativeVm>(*active.vm);
                         child->stackBase=active.stackBase; child->stackLimit=active.stackLimit;
-                        if (!(clone.flags&0x10000)) child->vm->id=nextPid;
+                        if (!(clone.flags&0x10000)) child->vm->id=nextPid,child->vm->deadCpu=0,child->vm->deadSwitches=0,child->vm->children=NativeUsage{},child->vm->peakKiB=(session.region.Size()+session.mainStack.Size()+session.memory.ProcBytes()+1023)/1024;
                         else { child->context.Rsp=clone.stack; child->stackBase=clone.stackBase; child->stackLimit=clone.stackLimit; }
                         child->fs=active.fs; child->signals=active.signals; child->depth=active.depth;
                         if (clone.flags&0x10000) { child->signals={}; child->depth=0; }
-                        child->owned=active.backend->CloneProcess(nextPid,error,clone.flags&0x10600);
+                        child->owned=active.backend->CloneProcess(nextPid,error,clone.flags&0x8050600);
                         if (child->owned) {
-                            child->backend=child->owned.get(); child->pid=nextPid; child->parent=active.pid;
+                            child->backend=child->owned.get(); child->pid=nextPid; child->parent=processOf(active).ProcessId();
                             {
                                 if (clone.flags&0x00080000) child->fs=clone.tls;
                                 if (auto process=child->backend->ProcessState()) process->clearTid=(clone.flags&0x00200000) ? clone.childTid : 0;
@@ -890,6 +1136,8 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                                     if (clone.flags&0x01000000) session.memory.CopyOut(clone.childTid,&child->pid,4);
                                 }
                                 ++nextPid;
+                                diagnostics::Emit("job","spawn pid="+std::to_string(child->pid)+" parent="+std::to_string(child->parent));
+                                if(session.request==58){active.vforkChild=child->pid;active.vforkProgram=child->program;}
                                 active.context.Rax=child->pid; tasks[slot]=std::move(child); error=0;
                             }
                         }
@@ -911,14 +1159,37 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                         if (!error) {
                             auto program=CaptureProgram(session,incoming,incomingEntry);
                             NativeRegion::Image image;
-                            if (!session.region.Capture(image)) error=-12;
+                            const auto vm=active.vm;
+                            std::size_t leaderIndex=0;while(leaderIndex<tasks.size()&&(!tasks[leaderIndex]||tasks[leaderIndex]->vm!=vm||tasks[leaderIndex]->pid!=vm->id))++leaderIndex;
+                            UserSyscallBackend* destination=leaderIndex<tasks.size()?(vm==rootVm?rootBackend:tasks[leaderIndex]->backend):nullptr;
+                            const bool takeover=destination&&destination!=active.backend;
+                            if(leaderIndex==tasks.size())error=-5;
+                            else if(takeover&&(!destination->ExecBackendKind()||destination->ExecBackendKind()!=active.backend->ExecBackendKind()))error=-95;
+                            else if (!session.region.Capture(image)) error=-12;
                             else if (!(error=active.backend->CommitExec())) {
-                                active.program=std::move(program); active.vm->image=std::move(image); active.vm->mappings={}; active.vm->stack.clear(); active.vm->stackLow=session.state.mainBase;
-                                active.stackBase=session.state.mainBase; active.stackLimit=session.state.mainLimit;
-                                active.fs=0; active.depth=0; active.signals={}; active.start=true;
-                                session.process->OnExec();
+                                const auto parent=tasks[leaderIndex]->parent;const auto started=tasks[leaderIndex]->startTick;
+                                const bool sessionLeader=processOf(*tasks[leaderIndex]).sessionLeader;
+                                // Commit only after the new ELF and descriptor transaction
+                                // succeed. Retire peers without SIGCHLD or robust-owner exits.
+                                for(auto& peer:tasks)if(peer&&peer.get()!=&active&&peer->vm==vm){
+                                    const auto clear=processOf(*peer).clearTid;
+                                    if(clear){FrozenWord(*peer,session,session.state.mainBase,clear,0);FutexKey key;if(!FutexAddress(*peer,session,clear,false,key,nullptr))wakeFutex(key,1,UINT32_MAX);}
+                                    processOf(*peer).ClearPending();if(peer->backend)peer->backend->CancelIo();
+                                }
+                                std::unique_ptr<UserSyscallBackend> retained;
+                                if(takeover){destination->AdoptExec(*active.backend);retained=std::move(tasks[leaderIndex]->owned);active.owned.reset();active.owned=std::move(retained);active.backend=destination;}
+                                for(auto& peer:tasks)if(peer&&peer.get()!=&active&&peer->vm==vm){vm->deadCpu+=peer->cpu;vm->deadSwitches+=peer->switches;peer.reset();}
+                                active.pid=vm->id;active.parent=parent;active.startTick=started;active.zombie=false;
+                                session.backend=active.backend;session.syscalls.SetBackend(active.backend);session.process=active.backend->ProcessState();
+                                session.process->pid=vm->id;session.process->tgid=0;session.process->parentPid=parent;session.process->sessionLeader=sessionLeader;
+                                active.program=std::move(program);vm->image=std::move(image);vm->mappings={};vm->stack.clear();vm->stackLow=session.state.mainBase;vm->procMaps.reset();
+                                active.stackBase=session.state.mainBase;active.stackLimit=session.state.mainLimit;
+                                active.fs=0;active.depth=0;active.signals={};active.start=true;active.waiting=active.ioBlocked=active.suspended=active.waitMaskActive=false;active.futex={};active.signalWait={};
+                                session.process->OnExec();session.process->comm=active.program->Comm();active.identity=*session.process;
+                                if(current!=leaderIndex){tasks[leaderIndex]=std::move(tasks[current]);current=leaderIndex;}
                                 session.result.faultCode=0; session.result.faultInstruction=session.result.faultAddress=0;
                                 session.result.faultExpectedFs=session.result.faultObservedFs=0;
+                                diagnostics::Emit("executor","exec committed pid="+std::to_string(vm->id)+"; one surviving thread");
                                 ++session.result.execCount;
                             }
                         }
@@ -935,7 +1206,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                     bool exists=caller.sessionLeader;
                     for (auto& task:tasks) if (task && processOf(*task).groupId==caller.pid) exists=true;
                     if (exists) error=-1;
-                    else { caller.sessionLeader=true; caller.sessionId=caller.groupId=caller.pid; error=caller.pid; }
+                    else { caller.controllingTerminal.reset();caller.sessionLeader=true; caller.sessionId=caller.groupId=caller.pid; error=caller.pid; }
                 } else {
                     if (!targetPid) targetPid=static_cast<std::int32_t>(caller.pid);
                     auto requested=static_cast<std::int32_t>(active.context.Rsi);
@@ -962,65 +1233,68 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                     }
                 }
                 active.context.Rax=static_cast<std::uint64_t>(error);
-            } else if (session.request==0x102) {
-                const auto target=static_cast<std::int32_t>(active.context.Rdi);
-                const auto signal=static_cast<std::uint32_t>(session.signalCall==234 ? active.context.Rdx : active.context.Rsi);
-                std::int64_t error=signal>64 ? -22 : -3;
-                if (signal<=64) {
-                    std::array<std::uint32_t,NativeTaskLimit> delivered{}; std::size_t deliveredCount=0;
-                    for (auto& task : tasks) if (task) {
-                        auto& process=processOf(*task);
-                        const bool directed=session.signalCall!=62;
-                        const bool match=directed ? task->pid==static_cast<std::uint32_t>(target) &&
-                            (session.signalCall!=234 || process.ProcessId()==static_cast<std::uint32_t>(active.context.Rdi)) :
-                            target>0 ? process.ProcessId()==static_cast<std::uint32_t>(target) :
-                            (target==0 ? process.groupId==processOf(active).groupId :
-                             target==-1 ? process.ProcessId()!=processOf(active).ProcessId() : process.groupId==static_cast<std::uint64_t>(-std::int64_t(target)));
-                        // tgkill arguments are TGID, TID, signal.
-                        const bool tgMatch=session.signalCall==234 && task->pid==static_cast<std::uint32_t>(active.context.Rsi) && process.ProcessId()==static_cast<std::uint32_t>(target);
-                        if (!(session.signalCall==234 ? tgMatch : match)) continue;
-                        if(task->zombie) { if(!directed) error=0; continue; }
-                        if (signal>=32 || (signal>=18 && signal<=22)) error=-95;
-                        else {
-                            error=0;
-                            if(!directed) {
-                                if(std::find(delivered.begin(),delivered.begin()+deliveredCount,process.ProcessId())!=delivered.begin()+deliveredCount) continue;
-                                if(process.groupPending) {
-                                    delivered[deliveredCount++]=process.ProcessId();
-                                    if(signal && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) process.QueueSignal(signal,processOf(active).ProcessId(),processOf(active).uid,0,true);
-                                    continue;
-                                }
-                                bool eligible=false;
-                                if(signal && (process.mask&NativeProcessState::Bit(signal))) for(const auto& peer:tasks)
-                                    if(peer && !peer->zombie && peer->vm==task->vm && !(processOf(*peer).mask&NativeProcessState::Bit(signal))) eligible=true;
-                                if(eligible) continue;
-                                delivered[deliveredCount++]=process.ProcessId();
-                            }
-                            if (signal && !task->zombie && (process.Actions()[signal-1].handler!=1 || (process.mask&NativeProcessState::Bit(signal)))) process.QueueSignal(signal,processOf(active).ProcessId(),processOf(active).uid,session.signalCall==62?0:-6);
-                        }
-                    }
+            } else if(session.request==0x102){
+                const auto call=session.signalCall;const auto target=static_cast<std::int32_t>(active.context.Rdi);const bool queued=call==129||call==297,directed=call==200||call==234||call==297;const auto tid=static_cast<std::int32_t>(call==234||call==297?active.context.Rsi:active.context.Rdi);const auto signal=static_cast<std::uint32_t>(call==234||call==297?active.context.Rdx:active.context.Rsi);
+                auto& sender=processOf(active);NativeSignalInfo info;info.pid=sender.ProcessId();info.uid=sender.uid;info.code=directed?-6:0;std::int64_t error=signal>64||((call==200||call==234||call==297)&&(target<=0||tid<=0))||(queued&&(!signal||target<=0))?-22:-3;
+                bool valid=error!=-22;
+                if(queued&&valid){std::array<unsigned char,128> raw{};if(!session.memory.CopyIn(raw.data(),call==129?active.context.Rdx:active.context.R10,raw.size())){error=-14;valid=false;}else{info=NativeSignalInfo::Decode(raw);if(info.code==-6||(info.code>=0&&static_cast<std::uint32_t>(target)!=sender.ProcessId())){error=-1;valid=false;}}}
+                std::array<std::uint32_t,NativeTaskLimit> sent{};std::size_t count=0;bool success=false;
+                if(valid)for(auto& task:tasks)if(task){auto& p=processOf(*task);bool match=false;
+                    if(directed)match=task->pid==static_cast<std::uint32_t>(tid)&&((call!=234&&call!=297)||p.ProcessId()==static_cast<std::uint32_t>(target));
+                    else match=target>0?p.ProcessId()==static_cast<std::uint32_t>(target):target==0?p.groupId==sender.groupId:target==-1?p.ProcessId()!=sender.ProcessId():p.groupId==static_cast<std::uint64_t>(-std::int64_t(target));
+                    if(!match)continue;if(task->zombie){if(!directed&&!queued)success=true;continue;}
+                    if(!directed){if(std::find(sent.begin(),sent.begin()+count,p.ProcessId())!=sent.begin()+count)continue;sent[count++]=p.ProcessId();}
+                    if(signal==18)for(auto& peer:tasks)if(peer&&peer->vm==task->vm)processOf(*peer).pending&=~(NativeProcessState::Bit(19)|NativeProcessState::Bit(20)|NativeProcessState::Bit(21)|NativeProcessState::Bit(22));
+                    bool blocked=signal&&(p.mask&NativeProcessState::Bit(signal));if(!directed&&signal)for(const auto& peer:tasks)if(peer&&peer->vm==task->vm&&(processOf(*peer).mask&NativeProcessState::Bit(signal)))blocked=true;
+                    const auto result=signal&&(signal==18||p.Actions()[signal-1].handler!=1||blocked)?p.QueueInfo(signal,info,!directed):0;
+                    if(!result)success=true;else error=result;
                 }
-                active.context.Rax=static_cast<std::uint64_t>(error);
+                active.context.Rax=static_cast<std::uint64_t>(success?0:error);
+            } else if(session.request==128){
+                std::int64_t error=0;std::uint64_t mask=0;std::array<std::int64_t,2> timeout{};
+                if(active.context.R10!=8)error=-22;else if(!session.memory.CopyIn(&mask,active.context.Rdi,8))error=-14;
+                else if(active.context.Rdx&&!session.memory.CopyIn(timeout.data(),active.context.Rdx,sizeof timeout))error=-14;
+                else if(timeout[0]<0||timeout[1]<0||timeout[1]>=1000000000)error=-22;
+                if(error)active.context.Rax=static_cast<std::uint64_t>(error);
+                else {active.signalWait.active=true;active.signalWait.mask=NativeProcessState::Blockable(mask);active.signalWait.info=active.context.Rsi;active.signalWait.deadline=UINT64_MAX;if(active.context.Rdx){const auto now=Monotonic100ns(),part=std::uint64_t((timeout[1]+99)/100),seconds=std::uint64_t(timeout[0]);const auto duration=seconds>(UINT64_MAX-part)/10000000?UINT64_MAX:seconds*10000000+part;active.signalWait.deadline=duration>UINT64_MAX-now?UINT64_MAX:now+duration;}}
+            } else if(session.request==98||session.request==100){active.accountingRequest=session.request;
             } else if (session.request==61) {
-                active.waitPid=session.waitPid; active.waitStatus=session.waitStatus;
+                active.waitPid=session.waitPid; active.waitStatus=session.waitStatus;active.waitUsage=session.waitUsage;
                 active.waitGroup=active.waitPid==0 ? processOf(active).groupId : static_cast<std::uint32_t>(-std::int64_t(active.waitPid));
                 if (active.waitPid==INT32_MIN) active.context.Rax=static_cast<std::uint64_t>(-3LL);
-                else if (session.waitUsage || (session.waitOptions&~1ULL))
+                else if (session.waitOptions&~11ULL)
                     active.context.Rax=static_cast<std::uint64_t>(-95LL);
                 else {
-                    active.waiting=true; active.noHang=(session.waitOptions&1)!=0;
+                    active.waiting=true; active.noHang=(session.waitOptions&1)!=0;active.waitFlags=static_cast<std::uint32_t>(session.waitOptions);
                 }
             }
         }
         bool selected=false, blocked=false;
         do {
         blocked=false;
+        // Publish state transitions once per process, through the existing
+        // SIGCHLD queue. wait4 consumes job events without reaping the task.
+        for(auto& child:tasks)if(child && !child->zombie && child->pid==child->vm->id){
+            auto& job=*processOf(*child).job;
+            if(job.notified!=job.generation){job.notified=job.generation;
+                diagnostics::Emit("job","transition pid="+std::to_string(child->pid)+" stopped="+std::to_string(job.stopped?1:0)+" signal="+std::to_string(job.stopSignal));
+                for(auto& parent:tasks)if(parent && !parent->zombie && parent->pid==child->parent){
+                    auto& state=processOf(*parent);
+                    if(!(state.Actions()[16].flags&1) && state.Actions()[16].handler!=1)state.QueueSignal(17,child->pid,processOf(*child).uid,job.stopped?5:6,true,job.stopped?int(job.stopSignal):18);
+                }
+            }
+        }
         for (std::size_t step=1;step<=tasks.size();++step) {
             const auto candidate=(current+step)%tasks.size();
             if (!tasks[candidate] || tasks[candidate]->zombie) continue;
             auto& task=*tasks[candidate];
+            if(task.vforkChild){bool retained=false;for(const auto& child:tasks)if(child&&child->pid==task.vforkChild&&!child->zombie&&child->program==task.vforkProgram)retained=true;if(retained){blocked=true;continue;}task.vforkChild=0;task.vforkProgram.reset();}
             const auto process=task.backend ? task.backend->ProcessState() : nullptr;
             const auto signal=process ? PendingDelivery(*process) : 0;
+            if(process && process->job->stopped && signal!=9){blocked=true;continue;}
+            if(process && signal && NativeProcessState::StopDefault(signal) && !process->Actions()[signal-1].handler){
+                process->ConsumeSignal(NativeProcessState::Bit(signal));process->Stop(signal);blocked=true;continue;
+            }
             const bool fatal=signal && !process->Actions()[signal-1].handler;
             const bool caught=signal && process->Actions()[signal-1].handler>1;
             const bool restart=caught && (process->Actions()[signal-1].flags&0x10000000);
@@ -1033,9 +1307,17 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
                 else task.context.Rax=static_cast<std::uint64_t>(error ? error : expired ? -110LL : -4LL);
             }
             const bool ioReady=!task.ioBlocked || !task.backend || (!fatal && task.backend->IoReady());
+            const auto waitSignal=task.signalWait.active&&process?process->NextSignal(task.signalWait.mask):0;
+            if(task.signalWait.active&&!waitSignal&&!signal&&Monotonic100ns()<task.signalWait.deadline){blocked=true;continue;}
             if (task.suspended && !signal) { blocked=true; continue; }
             if (task.ioBlocked && !signal && !ioReady) { blocked=true; continue; }
             if (!load(task)) { session.result.status=-5; return session.result; }
+            if(task.signalWait.active){
+                std::int64_t result=signal?-4:-11;
+                if(waitSignal){const auto info=process->PendingInfo(waitSignal).Abi(waitSignal);if(task.signalWait.info&&!session.memory.CopyOut(task.signalWait.info,info.data(),info.size()))result=-14;else {result=waitSignal;process->ConsumeSignal(NativeProcessState::Bit(waitSignal));}}
+                task.signalWait.active=false;task.context.Rax=static_cast<std::uint64_t>(result);session.continuation=task.context;
+            }
+            if(task.accountingRequest){finishAccounting(task);session.continuation=task.context;}
             std::array<const NativeRegion::Image*,NativeTaskLimit> imageBanks{};
             std::array<const NativeMappings::Image*,NativeTaskLimit> mapBanks{};
             std::size_t bankCount=0;
@@ -1079,7 +1361,7 @@ NativeElfResult RunScheduled(Session& session, std::uint64_t entry, Registration
             if (task.suspended) {
                 // The handler runs with the temporary mask, but sigreturn must
                 // restore the mask from before the atomic suspend operation.
-                if (session.signalDepth>depth) session.signalFrames[depth].mask=task.suspendMask;
+                if (session.signalDepth>depth) SetSignalMask(session.signalFrames[depth],task.suspendMask);
                 task.suspended=false;
             }
             break;
@@ -1098,7 +1380,8 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
     const NativeElfArguments* arguments)
 {
     NativeElfResult result;
-    if (!syscallSites || !siteCount || siteCount > 2048) { result.status = -22; return result; }
+    session.arguments=arguments?*arguments:NativeElfArguments{};
+    if (!syscallSites || !siteCount || siteCount > 8192) { result.status = -22; return result; }
     try {
         StagedElf staged;
         result.status = StageElf(bytes, size, staged);
@@ -1166,7 +1449,7 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
         unsigned char unwind[16] = {9, 0, 0, 0};
         const auto thunkRva = static_cast<DWORD>(metaOffset + 4096);
         std::memcpy(unwind + 4, &thunkRva, 4);
-        auto sessionPointer = &session;
+        auto sessionPointer = &session.dispatchRouter;
         std::memcpy(unwind + 8, &sessionPointer, sizeof(sessionPointer));
         if (!session.region.Write(metaOffset, unwind, sizeof(unwind)) ||
             !session.region.Write(metaOffset + 32, "native-smoke", 13)) { result.status = -14; return result; }
@@ -1186,6 +1469,7 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
         };
         if (args.argv.empty() && !append("")) { result.status = -7; return result; }
         for (const auto& value : args.argv) if (!append(value)) { result.status = -7; return result; }
+        session.argAddress=low+metaOffset+16384;session.argBytes=stringBytes;
         words.push_back(0);
         auto environment=args.environment;
         environment.erase(std::remove_if(environment.begin(),environment.end(),[](const std::string& value) {return value.compare(0,17,"MOCO_TLS_BACKEND=")==0;}),environment.end());
@@ -1198,18 +1482,17 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
             if(args.execPath.size()>4095 || !session.region.Write(metaOffset+40960,args.execPath.c_str(),args.execPath.size()+1)) { result.status=-7; return result; }
             words.insert(words.end(),{31,metadata+40960});
         }
-        words.insert(words.end(), {6, 4096, 7, args.auxBase, 9, args.auxEntry ? args.auxEntry : staged.entry, 11,0,12,0,13,0,14,0,23,0,0,0});
+        words.insert(words.end(), {51,NativeMinSignalStack,6, 4096, 7, args.auxBase, 9, args.auxEntry ? args.auxEntry : staged.entry, 11,0,12,0,13,0,14,0,23,0,0,0});
         if (!session.region.Write(metaOffset + 8192, words.data(), words.size() * sizeof(words[0]))) { result.status = -14; return result; }
         session.state.initialWords = metadata + 8192;
         session.state.wordCount = words.size();
         // Handler thunk is in the same registered image (32-bit RVA), while the
         // static C++ language handler may live anywhere in the host address space.
         unsigned char thunk[12] = {0x48, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xe0};
-        const auto handler = reinterpret_cast<std::uintptr_t>(&GuestHandler);
+        const auto handler = reinterpret_cast<std::uintptr_t>(&MocoNativeDispatchEntry);
         std::memcpy(thunk + 2, &handler, 8);
         if (!session.region.Write(metaOffset + 4096, thunk, sizeof(thunk))) { result.status = -14; return result; }
-        const unsigned char signalLaunch[] = {0x48,0x81,0xec,0x80,0,0,0, 0x48,0x83,0xe4,0xf0,
-            0x48,0x83,0xec,8, 0x48,0x89,0x04,0x24, 0xff,0xe1};
+        const unsigned char signalLaunch[]={0x65,0x4c,0x89,0x14,0x25,8,0,0,0,0x65,0x4c,0x89,0x1c,0x25,16,0,0,0,0x49,0x89,0xfb,0x4c,0x89,0xcc,0x4c,0x89,0xcf,0x4c,0x89,0xc6,0xb9,0,1,0,0,0xfc,0xf3,0x48,0xa5,0x4c,0x89,0xdf,0x49,0x8d,0xb1,0xb0,3,0,0,0x49,0x8d,0x51,8,0x4c,0x89,0xcc,0x4c,0x8b,0x42,0x28,0xff,0xe0};
         session.signalThunk = metadata + 4096 + 32;
         if (!session.region.Write(metaOffset + 4096 + 32, signalLaunch, sizeof(signalLaunch))) { result.status = -14; return result; }
         registration.functions.push_back({static_cast<DWORD>(metaOffset + 4096 + 32),
@@ -1224,6 +1507,15 @@ NativeElfResult PrepareNativeImage(Session& session, Registration& registration,
         if (!session.region.Write(metaOffset+4096+96,tlsLaunch,sizeof(tlsLaunch))) { result.status=-14; return result; }
         registration.functions.push_back({static_cast<DWORD>(metaOffset+4096+96),
             static_cast<DWORD>(metaOffset+4096+96+sizeof(tlsLaunch)),static_cast<DWORD>(metaOffset)});
+        session.signalReturnThunk=metadata+4096+160;
+        std::vector<unsigned char> signalReturn;
+        auto relative=[&](std::initializer_list<unsigned char> opcode,std::uint64_t target){signalReturn.insert(signalReturn.end(),opcode);const auto disp=static_cast<std::int32_t>(target-(session.signalReturnThunk+signalReturn.size()+4));const auto at=signalReturn.size();signalReturn.resize(at+4);std::memcpy(signalReturn.data()+at,&disp,4);};
+        relative({0x48,0x89,0x05},session.tlsData+152);relative({0x48,0x8b,0x05},session.tlsData+128);
+        for(auto byte:{0x65,0x48,0x89,0x04,0x25,8,0,0,0})signalReturn.push_back(static_cast<unsigned char>(byte));
+        relative({0x48,0x8b,0x05},session.tlsData+136);for(auto byte:{0x65,0x48,0x89,0x04,0x25,16,0,0,0})signalReturn.push_back(static_cast<unsigned char>(byte));
+        relative({0x48,0x8b,0x05},session.tlsData+152);relative({0xff,0x25},session.tlsData+144);
+        if(!session.region.Write(metaOffset+4096+160,signalReturn.data(),signalReturn.size())){result.status=-14;return result;}
+        registration.functions.push_back({static_cast<DWORD>(metaOffset+4096+160),static_cast<DWORD>(metaOffset+4096+160+signalReturn.size()),static_cast<DWORD>(metaOffset)});
         for (const auto& segment : staged.segments) {
             const auto page = segment.address & ~std::uint64_t(4095);
             const auto pageEnd = (segment.address + segment.size + 4095) & ~std::uint64_t(4095);
@@ -1269,7 +1561,7 @@ static NativeElfResult RunNativeWorkerImage(const void* bytes, std::size_t size,
             result.status=-12; result.hostError=ERROR_NOT_ENOUGH_MEMORY; return result;
         }
         Session session(devices,backend);
-        session.memory.ModuleHandler(reinterpret_cast<void*>(&GuestHandler),&session);
+        session.memory.ModuleHandler(reinterpret_cast<void*>(&MocoNativeDispatchEntry),&session.dispatchRouter);
         Registration registration;
         std::uint64_t entry=0;
         result=PrepareNativeImage(session,registration,entry,bytes,size,sites,count,arguments);
@@ -1280,6 +1572,9 @@ static NativeElfResult RunNativeWorkerImage(const void* bytes, std::size_t size,
         if (!session.mainStack.Allocate(GuestStackBytes+4096) || !session.mainStack.Protect(0,4096,NativeRegion::Access::None)) { result.status=-12; return result; }
         session.state.mainLimit=reinterpret_cast<std::uintptr_t>(session.mainStack.Base())+4096;
         session.state.mainBase=session.state.mainLimit+GuestStackBytes;
+        if(!session.dispatchStack.Allocate(256*1024+4096)||!session.dispatchStack.Protect(0,4096,NativeRegion::Access::None)){result.status=-12;return result;}
+        session.state.dispatchTop=reinterpret_cast<std::uintptr_t>(session.dispatchStack.Base())+session.dispatchStack.Size();session.state.dispatchFunction=reinterpret_cast<std::uintptr_t>(&GuestHandler);
+        session.normalBase=session.state.mainBase;session.normalLimit=session.state.mainLimit;
         session.state.guestBase=session.state.mainBase; session.state.guestLimit=session.state.mainLimit;
         FsRestore restore{session};
         return RunScheduled(session,entry,registration);

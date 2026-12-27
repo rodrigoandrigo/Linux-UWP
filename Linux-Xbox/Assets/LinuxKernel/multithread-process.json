@@ -1,0 +1,74 @@
+{
+  "Schema": "moco-multithread-process-v1",
+  "Milestone": "M31",
+  "MultithreadFork": true,
+  "MultithreadExec": true,
+  "LeaderPidPreserved": true,
+  "CrossThreadWait": true,
+  "FailedExecKeepsPeers": true,
+  "Fork": "existing cooperative VM snapshot; only caller survives in new process",
+  "ThreadState": "caller TLS, registers, signal mask and altstack inherited; new pending queues and process identity",
+  "Memory": "existing private banks copied, shared sections retained",
+  "ParentIdentity": "thread-group PID, waitable by any thread in parent group",
+  "Exec": "existing profiled ELF/musl loader and descriptor commit before sibling retirement",
+  "ExecCaller": "leader or secondary thread, including an exited leader",
+  "ExecState": "original process PID/PPID/start time, caller mask, group pending signals and IPC namespace; fresh image/TLS; CLOEXEC and caught-signal reset",
+  "ExecTakeover": "retains leader backend ownership, including borrowed root owner",
+  "PeerCleanup": "cancel waits and pins, clear TID/wake existing futex, discard private pending signals, retain accounting; no sibling SIGCHLD",
+  "MuslForkHooks": "original allocator, loader, thread-list and user atfork hooks; source-port mq_notify helper reset before user child handlers",
+  "MqFork": "parent notifications untouched; child closes orphan helper fds and can create its own collector/callbacks",
+  "CallbackFork": true,
+  "TaskLimit": 64,
+  "SnapshotBudgetBytes": 536870912,
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_syscalls.h",
+      "Sha256": "A7CE049596FF7438E133FDB7BA2741A4B05AFCF024D549F3D03A9E9F4415CED2"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_process_state.h",
+      "Sha256": "477BCDAB8F2A06C1350478A5BAFE716B757FD7ADE40C76B353289065E7C794F5"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/moco_mq_notify.c",
+      "Sha256": "7A9FA91BA4ACDE3469DB35910F31B73C244343D93946D9D098D147F637EB5C7F"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/prepare_musl_fork.py",
+      "Sha256": "1B30E5E920B3505D01CD5EE4F0D704AF7CFB81FC908C7491A05E1C2AF80FD1F2"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-LinuxLibc.ps1",
+      "Sha256": "5782B388AB62396D6A671F909B884E812648808CA393B65AFE8EE369EDC14341"
+    }
+  ],
+  "ForkSourceSha256": "5977491AF84EDFB8CF9D09D985FF45A0E444B17B3E2BA97B73184E6488F544C6",
+  "MqSourceSha256": "7A9FA91BA4ACDE3469DB35910F31B73C244343D93946D9D098D147F637EB5C7F",
+  "StaticMuslSha256": "96FB10EA352D20AC94C76A056341F99192EB7023F41A8A81387C2A4F1354F50C",
+  "SharedMuslSha256": "D0B2FDEDA82B70C17560EB215506D923465EB08010D377F1CF818CF912832CEB",
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "Limitations": [
+    "cooperative execution, existing snapshot/task/fd/memory limits",
+    "application locks and external library state require correct pthread_atfork and POSIX child-side discipline",
+    "general pthread_detach and asynchronous cancellation remain unsupported",
+    "vfork/posix_spawn CLONE_VM|CLONE_VFORK paths are not implemented by this step",
+    "full physical Linux process isolation and robust-futex owner cleanup are not added",
+    "Xbox/AppContainer acceptance pending"
+  ]
+}

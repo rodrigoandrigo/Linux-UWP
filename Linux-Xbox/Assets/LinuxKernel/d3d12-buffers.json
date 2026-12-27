@@ -1,0 +1,15 @@
+{
+  "Schema": "moco-d3d12-inputs-v1",
+  "VertexBuffers": true,
+  "Index16": true,
+  "Index32": true,
+  "ConfigurableDraw": true,
+  "ConfigurableDispatch": true,
+  "Position": "configurable slot0 per-vertex",
+  "MaxBuffers": 16,
+  "MaxBufferBytes": 16777216,
+  "MaxOwnerBufferBytes": 67108864,
+  "MaxWorkItems": 1048576,
+  "MaxDispatchGroups": 65536,
+  "HeaderSha256": "4EA7476ABB997292E8825043D9838345CFE1C530C4F56B310C4C09AE8E1D42F4"
+}

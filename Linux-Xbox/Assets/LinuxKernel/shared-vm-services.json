@@ -1,0 +1,32 @@
+{
+  "Schema": "moco-shared-vm-services-v1",
+  "SharedOwnership": true,
+  "WorkerParking": true,
+  "GlobalServiceSerialization": true,
+  "MaxReaders": 2,
+  "NestedServices": true,
+  "GuestParallelEnabled": true,
+  "LockOrder": "park reader -> global recursive services -> shared VM for approved worker services, exclusive VM for serial mutation; reverse before guest resume",
+  "Sources": [
+    {
+      "Path": "user/native_worker_context.h",
+      "Sha256": "25B8322A67934E405E624378DE6B92BFD1AEC71E60830D191FD5E4A1D4828A37"
+    },
+    {
+      "Path": "user/native_service_gate.h",
+      "Sha256": "792AD87F9CB316298B498195223FC8C084C49B804916C803988D56DD96116625"
+    },
+    {
+      "Path": "user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    }
+  ]
+}

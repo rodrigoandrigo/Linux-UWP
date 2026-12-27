@@ -1,0 +1,139 @@
+{
+  "Milestone": "M24",
+  "Upstream": "Foot 1.13.1",
+  "Target": "x86_64-linux-musl",
+  "Renderer": "Pixman SHM through existing Weston",
+  "RenderWorkers": 0,
+  "Files": [
+    {
+      "Name": "Compose",
+      "Sha256": "8CDBF074EAAA6A37242BAD06F789C0AAF776D0CA18A785ED0C39681D2581C596",
+      "Bytes": 334
+    },
+    {
+      "Name": "DejaVuSansMono.ttf",
+      "Sha256": "0F5DB4F1749979D961019838B160BEC74ABDF7F9ECA69553FE1AA856BBFF49A4",
+      "Bytes": 343140
+    },
+    {
+      "Name": "fonts.conf",
+      "Sha256": "AE2A070EDA4AB6A74F9E619CF0D4C0C1E56F957DB144BE89F8FD7018A684A8B6",
+      "Bytes": 265
+    },
+    {
+      "Name": "foot",
+      "Sha256": "91DEF2244F7D88F31926077B3E7490388B8571A523EF2B502B5D9B375F1266E4",
+      "Bytes": 467440
+    },
+    {
+      "Name": "foot.ini",
+      "Sha256": "9A0B4BDAB076BFD01A26902EB9DE24308E85C7F6E68C2F4DDA395C05AFE1C879",
+      "Bytes": 147
+    },
+    {
+      "Name": "foot.moco",
+      "Sha256": "DC1B5E8CCFB26E72B8BFE9A0F8932FCECC332F796F223DF7D301C64F2C5DC275",
+      "Bytes": 88
+    },
+    {
+      "Name": "foot.terminfo",
+      "Sha256": "867A07EFBDA8214DE48704C042849552B9F8C5D0656F9F97FE78704B5D302073",
+      "Bytes": 3559
+    },
+    {
+      "Name": "libexpat.so.1",
+      "Sha256": "431A00A48A982F0544B725CAA2EE0D931DA612F8573FFFF9B28E923A30A185B5",
+      "Bytes": 191520
+    },
+    {
+      "Name": "libexpat.so.1.moco",
+      "Sha256": "A43F33813EACB2DDFDE7A0C73ABE7DC1D1CBF78D09065D4E039EA8258E053755",
+      "Bytes": 64
+    },
+    {
+      "Name": "libfcft.so.4",
+      "Sha256": "D02F0D0E818B009EB053D4B68960CD56E97FBAFD9C3784E59FAE6E363F9A9DC4",
+      "Bytes": 50064
+    },
+    {
+      "Name": "libfcft.so.4.moco",
+      "Sha256": "AF324F5B75BD8690614A358FA04E3283E2F2B95823E5A2B20B37D8A9B1622C14",
+      "Bytes": 64
+    },
+    {
+      "Name": "libfontconfig.so.1",
+      "Sha256": "EE96F743CC95EB647352B5DE0A598270DC4D6E9AD66DB21B3D495BF20AA53379",
+      "Bytes": 337808
+    },
+    {
+      "Name": "libfontconfig.so.1.moco",
+      "Sha256": "2DC66C5B0DE2468D433B9A5F593AD2FE4408743C1F89DD76A2A21CAD27D5AF5A",
+      "Bytes": 64
+    },
+    {
+      "Name": "libfreetype.so.6",
+      "Sha256": "DAFCF2B9E0B3E54B3CFB0EEA44FA5A2F5D26D144A6A4601715B43FC2BFCAE7A7",
+      "Bytes": 820240
+    },
+    {
+      "Name": "libfreetype.so.6.moco",
+      "Sha256": "620067BFB6091AC024CFE29077D4EC4CDE52D9A91E89D2EEBBE79DF498810755",
+      "Bytes": 64
+    },
+    {
+      "Name": "libwayland-cursor.so.0",
+      "Sha256": "4913DC10030DC4E895FB3D3B18C2992024FBBF3FD22D94B3AA3C4E60C4C1CF91",
+      "Bytes": 59832
+    },
+    {
+      "Name": "libwayland-cursor.so.0.moco",
+      "Sha256": "284B0455D4F0EB7A3DA7F783902E386B11C7CD688529CF2091A58A74C903703B",
+      "Bytes": 64
+    },
+    {
+      "Name": "sources.lock.json",
+      "Sha256": "29B624B425FFD4BFDF782ADE532DDE7FDA9015838E43C8D1980B4A1E2BF884A9",
+      "Bytes": 1738
+    },
+    {
+      "Name": "licenses/dejavu-core-2.37-6-copyright",
+      "Sha256": "63D3BA759D12804C5B31A9D5940D855C1820D1F5999E6B0872EB1C7FF045FBC9",
+      "Bytes": 3859
+    },
+    {
+      "Name": "licenses/expat-2.5.0-COPYING",
+      "Sha256": "122F2C27000472A201D337B9B31F7EB2B52D091B02857061A8880371612D9534",
+      "Bytes": 1144
+    },
+    {
+      "Name": "licenses/fcft-3.1.5-LICENSE",
+      "Sha256": "D534A23A31500A0AC958D9634B84F532BD73FF1ACA1BB8F7DEBBCBEBC16FF39A",
+      "Bytes": 1070
+    },
+    {
+      "Name": "licenses/fontconfig-2.14.1-COPYING",
+      "Sha256": "51A51AA9823704FD90BCCC616CDD17EBABB5B2B3E9CBDE886CA02C7002288067",
+      "Bytes": 8616
+    },
+    {
+      "Name": "licenses/foot-1.13.1-LICENSE",
+      "Sha256": "D534A23A31500A0AC958D9634B84F532BD73FF1ACA1BB8F7DEBBCBEBC16FF39A",
+      "Bytes": 1070
+    },
+    {
+      "Name": "licenses/freetype-2.12.1-FTL.TXT",
+      "Sha256": "08C135755DD589039470F1FDBB400DAAABAAA50D0B366D19CEBFF4D22986BAA1",
+      "Bytes": 6743
+    },
+    {
+      "Name": "licenses/freetype-2.12.1-GPLv2.TXT",
+      "Sha256": "C4120C6752C910C299E3BD9CB3A46FF262C268303CA2069B61F92F10A5656C18",
+      "Bytes": 17994
+    },
+    {
+      "Name": "licenses/tllist-1.0.4-LICENSE",
+      "Sha256": "D534A23A31500A0AC958D9634B84F532BD73FF1ACA1BB8F7DEBBCBEBC16FF39A",
+      "Bytes": 1070
+    }
+  ]
+}

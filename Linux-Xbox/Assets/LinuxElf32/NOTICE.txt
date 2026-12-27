@@ -1,0 +1,2 @@
+Linux-UWP ELF32 feasibility fixture. GPL-2.0-or-later. Source: MoCoLinux/src/colinux/os/uwp/user/programs/elf32_probe.S
+No CPU emulator, glibc or distribution kernel is included.

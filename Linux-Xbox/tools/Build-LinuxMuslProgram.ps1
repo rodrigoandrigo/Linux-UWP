@@ -1,4 +1,4 @@
-param([switch]$NoBuildLibc,[switch]$M7)
+param([switch]$NoBuildLibc,[switch]$M7,[string]$MainSource,[string]$OutputDirectory)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
@@ -8,6 +8,7 @@ $headers=Join-Path $moco '.native-kernel\musl-native\include'
 $programs=Join-Path $moco 'src\colinux\os\uwp\user\programs'
 $output=Join-Path $project 'x64\UserPrograms\musl-loader'
 if($M7) { $output=Join-Path $project 'x64\UserPrograms\m7-dynamic' }
+if($OutputDirectory){$output=[IO.Path]::GetFullPath($OutputDirectory)}
 New-Item -ItemType Directory -Force $output | Out-Null
 $compiler='C:\Program Files\LLVM\bin\clang.exe'
 $common=@('--target=x86_64-linux-gnu','-nostdlib','-fuse-ld=lld','-O2','-fPIC','-mno-red-zone','-fstack-protector-strong','-isystem',$headers,'-Wall','-Wextra','-Werror','-Wl,--hash-style=both','-Wl,-z,max-page-size=4096','-Wl,-z,now','-Wl,--build-id=none')
@@ -20,6 +21,7 @@ foreach($target in @(@{Path=$needed;Define='NEEDED';Soname='libneeded.so'},@{Pat
  if($LASTEXITCODE) { throw "DSO build failed: $($target.Soname)" }
  & (Join-Path $programs 'New-ExecProfile.ps1') -ElfPath $target.Path | Out-Host
 }
+if($MainSource){$source=[IO.Path]::GetFullPath($MainSource)}
 & $compiler @common -pie (Join-Path $prefix 'lib\Scrt1.o') (Join-Path $prefix 'lib\crti.o') $source $needed ('-L'+(Join-Path $prefix 'lib')) -lc (Join-Path $prefix 'lib\crtn.o') '-Wl,--export-dynamic' '-Wl,--dynamic-linker=/lib/ld-musl-x86_64.so.1' '-Wl,-rpath,$ORIGIN' -o $elf
 if($LASTEXITCODE) { throw 'Musl PIE build failed' }
 & (Join-Path $programs 'New-ExecProfile.ps1') -ElfPath $elf | Out-Host

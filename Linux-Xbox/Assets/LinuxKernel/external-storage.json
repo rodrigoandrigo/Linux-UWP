@@ -1,0 +1,46 @@
+{
+  "Schema": "moco-external-storage-v1",
+  "Milestone": "M17",
+  "ReadWrite": true,
+  "Namespace": "/mnt/usb",
+  "PhysicalBlockAccess": false,
+  "MaxIoBytes": 65536,
+  "WriteThrough": true,
+  "FlushOnSyncAndCheckpoint": true,
+  "RootProtected": true,
+  "FileTypesFiltered": true,
+  "RecursiveDelete": false,
+  "Rmdir": false,
+  "DirectoryRename": false,
+  "OpenFileRenameOrUnlink": "EBUSY",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/mount_options.h",
+      "Sha256": "0990FC0D21C1273FF6DD0D136FD7DEACD515EF571DF43DF0CD06AA48F7D7AFF9"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/external_storage.h",
+      "Sha256": "5AE1F78C58C417E1515E7D1350D1F35D384493D59E128B847A76EA38F86C61C0"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/external_storage.cpp",
+      "Sha256": "4BCAC1D878EF206EA8BF740466DD336605471B9EB09B472F1EADA0122AA541B9"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/external_fuse.cpp",
+      "Sha256": "20020B44C4DFF1795673A35B92206A0DEDED2E5C8FE21DBD271F33FA663B4A82"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/desktop_apps.c",
+      "Sha256": "DED671F6FB5E57238F6336B83A8F9371742210CDD444A8FBDB8BE7FE31582763"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml",
+      "Sha256": "FFDFA0F335D7773B30ECDF54F8BB74A9DD521FC72F91AA995F4A24F3EAC6C457"
+    }
+  ]
+}

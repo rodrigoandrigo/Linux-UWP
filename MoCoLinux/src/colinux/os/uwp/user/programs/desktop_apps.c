@@ -110,6 +110,7 @@ static void terminal_character(struct desktop *d,uint32_t ch)
     if(d->escape==2) {
         if(ch>='0' && ch<='9') { if(d->params[d->parameter]<1000) d->params[d->parameter]=d->params[d->parameter]*10+ch-'0';return; }
         if(ch==';') { if(d->parameter<3) ++d->parameter;return; }
+        if(ch=='n' && d->params[0]==6 && d->master>=0){char reply[32];int count=snprintf(reply,sizeof reply,"\033[%d;%dR",d->cy+1,d->cx+1);if(count>0)write(d->master,reply,(size_t)count);}
         int n=d->params[0]?d->params[0]:1;
         if(ch=='H' || ch=='f') { d->cy=d->params[0]?d->params[0]-1:0;d->cx=d->params[1]?d->params[1]-1:0; }
         if(ch=='A') d->cy-=n; if(ch=='B') d->cy+=n; if(ch=='C') d->cx+=n; if(ch=='D') d->cx-=n;
@@ -134,7 +135,7 @@ static int start_terminal(struct desktop *d)
     int slave=ioctl(master,0x5441,O_RDWR|O_NOCTTY|O_CLOEXEC); if(slave<0) { close(master);return -1; }
     struct { unsigned short rows,cols,x,y; } size={12,80,0,0}; ioctl(master,0x5414,&size);
     int child=fork(); if(!child) {
-        if(setsid()<0) _exit(126);
+        if(setsid()<0 || ioctl(slave,0x540e,0)) _exit(126);
         for(int fd=0;fd<3;++fd) if(dup2(slave,fd)<0) _exit(126);
         close(master);if(slave>2) close(slave);chdir(d->home);
         setenv("TERM","vt100",1);setenv("PS1","moco$ ",1);setenv("PATH","/bin",1);
@@ -168,7 +169,7 @@ void desktop_paint(struct app *a,uint32_t *pixels)
     rectangle(d,0,0,a->width,a->height,bg);rectangle(d,0,0,a->width,30,0xff234563);rectangle(d,a->width-32,2,30,26,0xff9f3948);
     text(d,12,6,d->mode==0?"MoCo Files":d->mode==1?"MoCo Editor":"MoCo Terminal - BusyBox",0xffffffff);text(d,a->width-24,6,"X",0xffffffff);
     if(!d->mode) {
-        text(d,12,42,"[New] [Home] [Docs] [Refresh]",fg);text(d,12,68,"[Editor] [Terminal] [Theme]",fg);text(d,12,94,"[Restart service] [Log out]",fg);
+        text(d,12,42,"[New] [Home] [Docs] [Refresh] [USB]",fg);text(d,12,68,"[Editor] [Terminal] [Theme] [Foot]",fg);text(d,12,94,"[Restart service] [Log out]",fg);
         text(d,12,126,d->directory,fg);
         for(int i=0;i<d->count && 160+i*24<a->height-36;++i) { char line[280];snprintf(line,sizeof line,"%s %s",d->is_directory[i]?"[DIR]":"     ",d->names[i]);text(d,12,160+i*24,line,fg); }
     } else if(d->mode==1) {
@@ -236,9 +237,11 @@ void desktop_button(struct app *a,uint32_t button,uint32_t state)
             if(fd>=0) {fsync(fd);close(fd);printf("files: created %s\n",path);} else if(errno!=EEXIST) {status(d,strerror(errno));return;}
             snprintf(command,sizeof command,"OPEN %s",path);request(d,command,reply,sizeof reply);refresh(d);
         } else if(a->px<116) {snprintf(d->directory,sizeof d->directory,"%s",d->home);refresh(d);}
-        else if(a->px<172) {snprintf(d->directory,sizeof d->directory,"%s/Documents",d->home);refresh(d);}else refresh(d);
+        else if(a->px<172) {snprintf(d->directory,sizeof d->directory,"%s/Documents",d->home);refresh(d);}
+        else if(a->px<252) refresh(d);
+        else {snprintf(d->directory,sizeof d->directory,"/mnt/usb");refresh(d);status(d,"USB files: read/write; supported file types");}
     } else if(a->py>=64 && a->py<88) {
-        const char *command=a->px<84?"LAUNCH editor":a->px<180?"LAUNCH terminal":d->light?"THEME dark":"THEME light";
+        const char *command=a->px<84?"LAUNCH editor":a->px<180?"LAUNCH terminal":a->px>=244?"LAUNCH foot":d->light?"THEME dark":"THEME light";
         request(d,command,reply,sizeof reply);
     } else if(a->py>=90 && a->py<116) request(d,a->px<150?"RESTART":"LOGOUT",reply,sizeof reply);
     else if(a->py>=156) {

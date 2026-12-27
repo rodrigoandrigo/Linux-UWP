@@ -33,15 +33,17 @@ const char* DetectDataFilesystem(moco::uwp::BlockImage& image) {
 namespace moco { namespace uwp { namespace kernel {
 bool OpenKernelDisk(const wchar_t* path) { return path && disk.Open(path, true); }
 bool OpenKernelDataDisk(const DataVolume& volume) {
-    if(volume.filesystem!="auto" && volume.filesystem!="vfat" && volume.filesystem!="msdos" && volume.filesystem!="ntfs3")return false;
+    if(volume.filesystem!="auto" && volume.filesystem!="vfat" && volume.filesystem!="msdos" && volume.filesystem!="ntfs3" && volume.filesystem!="minix")return false;
     if(volume.path.empty() || !disks[1].image.Open(volume.path,!volume.readOnly))return false;
-    const auto detected=std::string(DetectDataFilesystem(disks[1].image));
+    std::array<unsigned char,512> super{};const bool minix=volume.filesystem=="minix"&&disks[1].image.Read(1024,super.data(),super.size())&&super[24]==0x5a&&super[25]==0x4d;
+    const auto detected=minix?std::string("minix"):std::string(DetectDataFilesystem(disks[1].image));
     if(detected.empty() || (volume.filesystem!="auto" && volume.filesystem!=detected && !(volume.filesystem=="msdos" && detected=="vfat"))) {disks[1].image.Close();return false;}
     disks[1].readOnly=volume.readOnly;dataFilesystem=volume.filesystem=="msdos"?"msdos":detected;return true;
 }
 bool KernelDataDiskPresent(){return disks[1].image.Size()!=0;}
 const char* KernelDataFilesystem(){return dataFilesystem.c_str();}
 bool KernelDataReadOnly(){return disks[1].readOnly;}
+std::uint64_t KernelDiskCapacity(unsigned index){return index<2?disks[index].image.Size():0;}
 bool KernelDiskPresent() {return disk.Size()!=0;}
 bool FlushKernelDisk() { return (!disk.Size() || disk.Flush()) && (!KernelDataDiskPresent() || disks[1].image.Flush()); }
 bool CopyKernelDiskCheckpoint(const wchar_t* target) {

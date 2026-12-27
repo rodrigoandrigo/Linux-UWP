@@ -1,0 +1,10 @@
+#requires -Version 7.0
+$ErrorActionPreference='Stop'
+$project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'));$root=[IO.Path]::GetFullPath((Join-Path $project '..'))
+$names=@('user/backend_capabilities.h','user/backend_inventory.h','user/native_proc.h','user/audio_session.h','user/user_devices.h','kernel/kernel_boot.cpp','kernel/kernel_boot.h','kernel/lkl_disk.cpp','kernel/lkl_disk.h','kernel/kernel_syscalls.cpp','kernel/host_audio.cpp','kernel/host_alsa.cpp','kernel/host_alsa.h','kernel/host_drm.cpp','kernel/external_fuse.cpp')
+[pscustomobject]@{
+ Schema='moco-backend-inventory-v1';Milestone='M34';AudioInventory=$true;VideoInventory=$true;StorageInventory=$true;ReadOnly=$true;SharedCapabilities=$true;LiveAudioAvailability=$true;BlockIoctlConsistency=$true;ExistingFuse=$true
+ Namespace='existing NativeProcStorage and ExternalFuse, separate read-only /proc and /sys mounts';Audio='virtual ALSA card UWP, playback only, shared capabilities and live AudioSession availability';Video='virtual KMS card0, Virtual-1, fixed 1280x720 at 60 Hz, no render node';Storage='actual mounted image capacities, major/minor, filesystem and read-only flags; brokered Windows.Storage is a file namespace, never a raw disk';ExternalRoots='last successful broker root enumeration, refreshed when /mnt/usb is listed';PathsPrivate=$true;PhysicalHardwareEnumeration=$false
+ Sources=@($names|ForEach-Object{$p='MoCoLinux/src/colinux/os/uwp/'+$_;[pscustomobject]@{Path=$p;Sha256=(Get-FileHash (Join-Path $root $p)).Hash}})
+ Limits=@('informational virtual backend namespace, not a complete physical Linux sysfs/udev implementation','no host hardware model, physical EDID, capture device, raw removable block device or GPU render node is invented','topology follows configured mounts for this session; broker root counts reflect last enumeration','existing buffered FUSE cache behavior and immutable topology within a boot','Xbox/AppContainer and physical removable media acceptance pending')
+}|ConvertTo-Json -Depth 6|Set-Content "$project/Assets/LinuxKernel/backend-inventory.json"

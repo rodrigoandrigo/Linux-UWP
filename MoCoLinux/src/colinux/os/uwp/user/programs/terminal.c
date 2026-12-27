@@ -125,27 +125,27 @@ static void wayland_command(int session) {
     if(result<0) error(result);
     else { out("wayland: status="); number(status); out("\n"); }
 }
-static void shell_command(const char* executable) {
+static int shell_command(const char* executable) {
     if(!*executable) executable="/bin/busybox";
     long master=openfile("/dev/ptmx",0x102);
-    if(master<0) { error(master); return; }
+    if(master<0) { error(master); return 1; }
     int unlocked=0;
     long result=sys(16,master,0x40045431,(long)&unlocked);
     long slave=result<0 ? result : sys(16,master,0x5441,0x102);
-    if(slave<0) { error(slave); sys(3,master,0,0); return; }
+    if(slave<0) { error(slave); sys(3,master,0,0); return 1; }
     unsigned short size[4]={24,80,0,0};
     result=sys(16,master,0x5414,(long)size);
     long child=result<0 ? result : sys(57,0,0,0);
-    if(child<0) { error(child); sys(3,slave,0,0); sys(3,master,0,0); return; }
+    if(child<0) { error(child); sys(3,slave,0,0); sys(3,master,0,0); return 1; }
     if(!child) {
-        long status=0;
+        long status=sys(112,0,0,0)<0 || sys(16,slave,0x540e,0)<0;
         for(int fd=0;fd<3;++fd) if(sys(33,slave,fd,0)!=fd) status=1;
         sys(3,master,0,0); if(slave>2) sys(3,slave,0,0);
         if(!status) {
             char* args[]={"sh","-i",0};
             linux_call(59,(long)executable,(long)args,(long)environment,0,0);
         }
-        sys(60,127,0,0); return;
+        sys(60,127,0,0); return 1;
     }
     sys(3,slave,0,0);
     out("Shell Linux por PTY. Use exit para voltar ao terminal.\n");
@@ -192,9 +192,11 @@ static void shell_command(const char* executable) {
         else { out("shell: encerrado; codigo="); number((status>>8)&255); }
         out("\n");
     }
+    return waited<0 || failed ? 1 : (status&127) ? 128+(status&127) : (status>>8)&255;
 }
 int terminal_main(long argc, char** argv, char** envp) {
     environment=envp;
+    if(argc>1 && equal(argv[1],"--console")) return shell_command(argc>2?argv[2]:"/bin/sh");
     if(argc>1 && equal(argv[1],"--from-exec")) out("execve: nova imagem do terminal iniciada\n");
     out("MoCoLinux - terminal nativo experimental\nKernel Linux real. /home usa o disco quando montado. help lista comandos.\n");
     long busybox=openfile("/bin/busybox",0);

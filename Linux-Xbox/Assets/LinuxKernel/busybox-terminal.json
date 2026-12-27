@@ -1,0 +1,94 @@
+{
+  "Schema": "moco-busybox-terminal-v1",
+  "Milestone": "M25",
+  "BusyBoxVersion": "1.37.0",
+  "AppletCount": 47,
+  "WaitOptions": [
+    "WNOHANG",
+    "WUNTRACED",
+    "WCONTINUED"
+  ],
+  "TerminalSignalProducer": "existing LKL N_TTY, tty_do_resize and hangup",
+  "SourceDateEpoch": 1731456000,
+  "ShebangMaxDepth": 4,
+  "ShebangHeaderBytes": 256,
+  "ProfiledAliases": true,
+  "ExecMaxArguments": 32,
+  "ExecStringBytes": 8192,
+  "RealtimeSignals": true,
+  "WaitRusage": true,
+  "ProcNativeView": true,
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/elf_exec.cpp",
+      "Sha256": "4D884616A23A788E837137574F7C8FD3B21C98FEF07DD0F727D5CF1A211AB0D1"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/elf_exec.h",
+      "Sha256": "4D49705BF5681A36152B79D1B9170271B284520277CC42C48E994A0B708CDA1A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.cpp",
+      "Sha256": "7FBEEC2F31BE407717D3DC13736AC7BD8A74559DB7A200789964B0E204285CDE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_host.cpp",
+      "Sha256": "6BF5EBBE7E49564DF4F667F6AF4A9EDB08CACFD6BA19952AC6892432BDC44B2D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_host_api.h",
+      "Sha256": "906777F6205877E8418296D21F3A7E447A2E32EB2D0DB409CAB355B189DE27CE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_native_patches.py",
+      "Sha256": "393AB2E9B6E9AD655181E0F20824FF095F8AB352A96AB7F66B10EE27AA7274E6"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_process_state.h",
+      "Sha256": "477BCDAB8F2A06C1350478A5BAFE716B757FD7ADE40C76B353289065E7C794F5"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/busybox_m25.config",
+      "Sha256": "0233071B9F082F14BADE88A7FB84455408F2FBE6637964DA389A09950C171E37"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/busybox_applets.h",
+      "Sha256": "0A4C892B4400014E8165997A617BA80410DAD6FF84AAEA16A115DCADA164EE84"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/build_busybox.sh",
+      "Sha256": "328A6069377EC5AA464C324BA1C0FC443CE4EF9E7E18902816C499B3DD914DCA"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-LinuxBusyBox.ps1",
+      "Sha256": "4C287F960B9D46D2265957309552322887A8E9E8456382F038B93D1CC5F47711"
+    }
+  ],
+  "KernelTtySources": [
+    {
+      "Path": "drivers/tty/n_tty.c",
+      "Sha256": "00203439126D0BB000462BF2D1B97A7E0542564E7C5F417FE373A0855D90BDE1"
+    },
+    {
+      "Path": "drivers/tty/tty_io.c",
+      "Sha256": "1354BCFB2F3B29953CE344C42012E960660973D3A7458CDE6634719F4898F033"
+    },
+    {
+      "Path": "include/linux/tty.h",
+      "Sha256": "756645A84DA405D9619BF4E9FDEAEEE1DD47C7E2A08C0323CFA75564FC0CC674"
+    }
+  ]
+}

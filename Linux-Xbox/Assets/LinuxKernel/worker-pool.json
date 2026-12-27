@@ -1,0 +1,51 @@
+{
+  "Schema": "moco-worker-pool-v1",
+  "Milestone": "M36.4",
+  "Enabled": true,
+  "Workers": 2,
+  "SameVm": true,
+  "PersistentHostThreads": true,
+  "ControllerOwnsRunQueue": true,
+  "MutationsOnController": true,
+  "SerializedServices": true,
+  "PrivateTlsAndExceptions": true,
+  "Eligibility": "same VM and program; runnable; no active signal frame, caught handler or pending signal",
+  "InlineSyscalls": [
+    14,
+    39,
+    60,
+    158,
+    186,
+    218
+  ],
+  "Futex": "existing queue; inline WAIT mismatch and WAKE; blocking waits on controller",
+  "Limits": [
+    "timed execute revocation preempts CPU-only computation",
+    "at most two simultaneous guest turns; round-robin scheduling for other runnable tasks",
+    "VM mutations, software FS read/modify/write, caught signals and general services use serial fallback",
+    "host service calls complete at their existing safe boundary",
+    "Xbox hardware acceptance pending"
+  ],
+  "Sources": [
+    {
+      "Path": "user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "user/native_worker_context.h",
+      "Sha256": "25B8322A67934E405E624378DE6B92BFD1AEC71E60830D191FD5E4A1D4828A37"
+    },
+    {
+      "Path": "user/native_entry_x64.asm",
+      "Sha256": "43A4A607E7401ECFF870F76272B09ED49304EE1AD2EB3F4E869F3280042AAED5"
+    },
+    {
+      "Path": "user/native_proc.h",
+      "Sha256": "8E09D8223E37FDC6A62458C701AFA11F65158D2037DACE69B7EA72384997D135"
+    },
+    {
+      "Path": "user/software_fs.h",
+      "Sha256": "DFA06E78CFAE8CE5B2E7A588A4E5E082C7B6C6C6C39E04578A482A5F4B9FACE5"
+    }
+  ]
+}

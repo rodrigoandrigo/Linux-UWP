@@ -1,0 +1,88 @@
+{
+  "Schema": "moco-backend-inventory-v1",
+  "Milestone": "M34",
+  "AudioInventory": true,
+  "VideoInventory": true,
+  "StorageInventory": true,
+  "ReadOnly": true,
+  "SharedCapabilities": true,
+  "LiveAudioAvailability": true,
+  "BlockIoctlConsistency": true,
+  "ExistingFuse": true,
+  "Namespace": "existing NativeProcStorage and ExternalFuse, separate read-only /proc and /sys mounts",
+  "Audio": "virtual ALSA card UWP, playback only, shared capabilities and live AudioSession availability",
+  "Video": "virtual KMS card0, Virtual-1, fixed 1280x720 at 60 Hz, no render node",
+  "Storage": "actual mounted image capacities, major/minor, filesystem and read-only flags; brokered Windows.Storage is a file namespace, never a raw disk",
+  "ExternalRoots": "last successful broker root enumeration, refreshed when /mnt/usb is listed",
+  "PathsPrivate": true,
+  "PhysicalHardwareEnumeration": false,
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/backend_capabilities.h",
+      "Sha256": "1F7B39345FAEE576B7FD280E9F464FEC57A6E143B2CB7431AEEBD32EC6FBEDD3"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/backend_inventory.h",
+      "Sha256": "9F64023EEA7F9768ECCE9A98CB96A84A972860DD2BB3289DBF673A827B2E7211"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_proc.h",
+      "Sha256": "8E09D8223E37FDC6A62458C701AFA11F65158D2037DACE69B7EA72384997D135"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/audio_session.h",
+      "Sha256": "6563FAF7AF51AE1E39CEE68723E6DD4C3D3F5B27340B06E81CE7A624FF403498"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_devices.h",
+      "Sha256": "CBB4801414F819D79AD08D1AD3510A08265BC2A39DBE874D33423804CB85C29D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.cpp",
+      "Sha256": "7FBEEC2F31BE407717D3DC13736AC7BD8A74559DB7A200789964B0E204285CDE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h",
+      "Sha256": "32E0AABA40F3EA4462ABA72C6CFEC613CAB4F6859A2A0723CB3541E06C9FD64D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_disk.cpp",
+      "Sha256": "337FD65BB1E95A7A4A282D5924FA15E6A9759D2B10BE93696DB48260B5E71C5A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_disk.h",
+      "Sha256": "EFF035DF9FE92AAAD1E9E5EB3E754C086A2CC462AA75FCE74CEE852EAB5B3DEE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_audio.cpp",
+      "Sha256": "259C885DF943729DC6B1862A08A48D8BB5E2E94992967613C8CB478DDAF36616"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_alsa.cpp",
+      "Sha256": "247EA43C84E4A9888A117F78F9415C96D76B6E4C535A3C18C535338CA6DC2811"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_alsa.h",
+      "Sha256": "7D23DB909CC31C6AB5E6F79AEE52C4CDEA0D2316E289B6E5ECD099D3A267B766"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_drm.cpp",
+      "Sha256": "15AFFC7F4510401072A8820BABFB51EBC9B94ED8FA82AAA5D361C8671B030144"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/external_fuse.cpp",
+      "Sha256": "20020B44C4DFF1795673A35B92206A0DEDED2E5C8FE21DBD271F33FA663B4A82"
+    }
+  ],
+  "Limits": [
+    "informational virtual backend namespace, not a complete physical Linux sysfs/udev implementation",
+    "no host hardware model, physical EDID, capture device, raw removable block device or GPU render node is invented",
+    "topology follows configured mounts for this session; broker root counts reflect last enumeration",
+    "existing buffered FUSE cache behavior and immutable topology within a boot",
+    "Xbox/AppContainer and physical removable media acceptance pending"
+  ]
+}

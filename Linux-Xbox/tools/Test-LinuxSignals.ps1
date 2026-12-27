@@ -1,8 +1,11 @@
+param([switch]$CliOnly,[switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
-& (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
+if(!$NoBuild){
+    & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
+}
 $source = Join-Path $moco 'src\colinux\os\uwp\user\programs\signal_test.c'
 $artifact = & (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source $source -Name 'signal-test' -Libc
 $image = Join-Path $moco ('.native-kernel\signals-' + [Guid]::NewGuid().ToString('N') + '.img')
@@ -18,6 +21,7 @@ foreach ($marker in @('signals: native nested handlers mask coalescing and sigre
     if (-not $text.Contains($marker)) { throw "Missing result: $marker" }
 }
 & (Join-Path $PSScriptRoot 'Test-LinuxHomeImage.ps1') -ImagePath $image
+if($CliOnly){Write-Output 'PASS: native signal handlers, context return, protection-fault repair and exec state in CLI; no application activation.';return}
 $package = Get-AppxPackage -Name 'cf54bea0-99ed-4294-8b71-0439d05fb5df'
 if (-not $package) { throw 'Register Linux-Xbox to validate signals inside UWP.' }
 $validationImage = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalState\linux-home-validation.img"

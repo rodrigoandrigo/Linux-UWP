@@ -71,8 +71,8 @@ inline bool DecodeSoftwareFs(const unsigned char* bytes,std::size_t available,So
 inline DWORD64& FsRegister(CONTEXT& c,unsigned n) {
     switch(n) {case 0:return c.Rax;case 1:return c.Rcx;case 2:return c.Rdx;case 3:return c.Rbx;case 4:return c.Rsp;case 5:return c.Rbp;case 6:return c.Rsi;case 7:return c.Rdi;case 8:return c.R8;case 9:return c.R9;case 10:return c.R10;case 11:return c.R11;case 12:return c.R12;case 13:return c.R13;case 14:return c.R14;default:return c.R15;}
 }
-// Runs on the existing single cooperative guest worker. No task can interleave
-// an emulated read/modify/write; normal atomics and futex remain native/existing.
+// Caller serializes emulation and parks concurrent guest workers before an
+// emulated read/modify/write; ordinary guest atomics and futex are unchanged.
 template<class Memory> inline bool ExecuteSoftwareFs(const SoftwareFsInstruction& d,CONTEXT& c,std::uint64_t& fs,Memory& memory,std::uint64_t& fault) {
     const auto mask=d.width==8?UINT64_MAX:((1ULL<<(d.width*8))-1);
     auto& reg=FsRegister(c,d.reg);const unsigned shift=d.highByte?8:0;

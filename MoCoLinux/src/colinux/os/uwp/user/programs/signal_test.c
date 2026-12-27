@@ -80,7 +80,7 @@ int main(int argc,char** argv) {
     errno=0; CHECK(syscall(SYS_rt_sigaction,0,0,0,8)==-1 && errno==EINVAL);
     errno=0; CHECK(syscall(SYS_rt_sigaction,SIGUSR1,(void*)1,0,8)==-1 && errno==EFAULT);
     errno=0; CHECK(syscall(SYS_rt_sigprocmask,0,0,0,16)==-1 && errno==EINVAL);
-    action.sa_flags=SA_SIGINFO; errno=0; CHECK(sigaction(SIGUSR1,&action,0)==-1 && errno==EOPNOTSUPP);
+    action.sa_flags=SA_SIGINFO; CHECK(sigaction(SIGUSR1,&action,0)==0);
     puts("signals: reset action unmaskable bits and rejected inputs OK"); CHECK(fflush(stdout)==0);
     action.sa_flags=0; action.sa_handler=SIG_IGN; CHECK(sigaction(SIGUSR2,&action,0)==0);
     sigemptyset(&set); sigaddset(&set,SIGUSR1); CHECK(sigprocmask(SIG_BLOCK,&set,0)==0 && kill(getpid(),SIGUSR1)==0);

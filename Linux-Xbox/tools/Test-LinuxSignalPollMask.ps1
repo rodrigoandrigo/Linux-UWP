@@ -1,9 +1,11 @@
-param([switch]$CliOnly)
+param([switch]$CliOnly,[switch]$NoBuild)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
+if(!$NoBuild) {
 & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
 if ($LASTEXITCODE -ne 0) { throw 'Native kernel build failed.' }
+}
 $artifact=& (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source (Join-Path $moco 'src\colinux\os\uwp\user\programs\signal_poll_mask_test.c') -Name maskwait -Libc
 $image=Join-Path $moco ('.native-kernel\maskwait-'+[Guid]::NewGuid().ToString('N')+'.img')
 Copy-Item -LiteralPath (Join-Path $project 'Assets\LinuxHomeSeed.img') -Destination $image

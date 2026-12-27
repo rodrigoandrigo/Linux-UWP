@@ -7,7 +7,7 @@ namespace moco { namespace uwp { namespace kernel {
 namespace {
 constexpr std::uint32_t Io(unsigned dir,unsigned type,unsigned nr,unsigned size=0){return (dir<<30)|(size<<16)|(type<<8)|nr;}
 template<std::size_t N,std::size_t M> void Text(char (&out)[N],const char (&in)[M]){static_assert(M<=N,"ALSA text bounds");std::memcpy(out,in,M);}
-void Info(alsa::Info& info){info={};info.subdevices_count=info.subdevices_avail=8;Text(info.id,"UWP");Text(info.name,"MoCo UWP PCM");Text(info.subname,"XAudio2 playback");}
+void Info(alsa::Info& info,unsigned available,unsigned subdevice=0){info={};info.subdevice=subdevice;info.subdevices_count=capabilities::AudioStreams;info.subdevices_avail=available;Text(info.id,capabilities::AudioId);Text(info.name,capabilities::PcmName);Text(info.subname,capabilities::PcmSubname);}
 }
 HostPcm::Snapshot AlsaPcm::Update() {
     const auto snapshot=pcm_->Inspect();
@@ -42,7 +42,7 @@ std::int64_t AlsaPcm::Refine(alsa::HwParams& p,bool commit) {
         lo=(std::max)(lo,low);hi=(std::min)(hi,high);
         if(lo>hi || lo>UINT32_MAX){valid=false;return;}v={static_cast<std::uint32_t>(lo),static_cast<std::uint32_t>(hi),4};
     };
-    range(8,8,16);range(9,8,32);range(10,1,2);range(11,8000,192000);
+    range(8,8,16);range(9,8,32);range(10,capabilities::ChannelsMin,capabilities::ChannelsMax);range(11,capabilities::RateMin,capabilities::RateMax);
     range(12,1,1024000);range(13,32,8192);range(14,32,32768);range(15,2,16);
     range(16,1,8192000);range(17,64,65536);range(18,64,262144);range(19,0,0);
     auto low=[&](unsigned i){return std::uint64_t(p.intervals[i-8].min);};auto high=[&](unsigned i){return std::uint64_t(p.intervals[i-8].max);};
@@ -82,9 +82,9 @@ std::int64_t AlsaPcm::Control(std::uint32_t command,void* bytes,alsa::Time now) 
     if(!pcm_) {
         switch(command) {
         case Io(2,'U',0,4):value=0x20008;return 0;
-        case Io(2,'U',1,sizeof(alsa::CardInfo)): {auto& info=*static_cast<alsa::CardInfo*>(bytes);info={};Text(info.id,"UWP");Text(info.driver,"MoCoUWP");Text(info.name,"MoCo UWP");Text(info.longname,"Linux PCM playback through UWP XAudio2");return 0;}
+        case Io(2,'U',1,sizeof(alsa::CardInfo)): {auto& info=*static_cast<alsa::CardInfo*>(bytes);info={};Text(info.id,capabilities::AudioId);Text(info.driver,capabilities::AudioDriver);Text(info.name,capabilities::AudioName);Text(info.longname,capabilities::AudioLongName);return 0;}
         case Io(2,'U',0x30,4):value=value<0?0:-1;return 0;
-        case Io(3,'U',0x31,sizeof(alsa::Info)): {auto& info=*static_cast<alsa::Info*>(bytes);if(info.device || info.subdevice>=8 || info.stream)return -2;Info(info);return 0;}
+        case Io(3,'U',0x31,sizeof(alsa::Info)): {auto& info=*static_cast<alsa::Info*>(bytes);if(info.device || info.subdevice>=capabilities::AudioStreams || info.stream)return -2;Info(info,session_?session_->Available():capabilities::AudioStreams,info.subdevice);return 0;}
         case Io(1,'U',0x32,4):return value>=-1 && value<8?0:-22;
         case Io(3,'U',0x10,80): {auto* words=static_cast<std::uint32_t*>(bytes);words[2]=words[3]=0;return 0;}
         default:return -25;
@@ -92,7 +92,7 @@ std::int64_t AlsaPcm::Control(std::uint32_t command,void* bytes,alsa::Time now) 
     }
     switch(command) {
     case Io(2,'A',0,4):value=0x20012;return 0;
-    case Io(2,'A',1,sizeof(alsa::Info)):Info(*static_cast<alsa::Info*>(bytes));return 0;
+    case Io(2,'A',1,sizeof(alsa::Info)):Info(*static_cast<alsa::Info*>(bytes),session_?session_->Available():capabilities::AudioStreams);return 0;
     case Io(1,'A',4,4):return value>=0x20000 && value<=0x30000?0:-22;
     case Io(1,'A',2,4):if(value<0 || value>1)return -22;sw_.tstamp_mode=value;return 0;
     case Io(1,'A',3,4):if(value<0 || value>1)return -95;sw_.tstamp_type=static_cast<unsigned>(value);return 0;

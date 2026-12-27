@@ -2,6 +2,7 @@
 #pragma once
 #include "native_fs_probe.h"
 #include "native_region.h"
+#include "native_proc_maps.h"
 #include "user_address_space.h"
 #include <algorithm>
 #include <array>
@@ -117,6 +118,11 @@ public:
         bool mayWrite=false;
     };
     struct Image { std::vector<FrozenMapping> mappings; };
+    bool SignalStack(std::uint64_t address,std::uint64_t size)const {for(const auto& m:mappings_){const auto base=reinterpret_cast<std::uintptr_t>(m.region->Base());if(m.file||m.module||address<base||address-base>m.region->Size()||size>m.region->Size()-(address-base))continue;for(auto p=(address-base)/4096;p<=(address-base+size-1)/4096;++p)if(!m.present[p]||m.region->ProcAccess()[p]!=NativeRegion::Access::ReadWrite)return false;return true;}return false;}
+    bool MappedAddress(std::uint64_t address)const{for(const auto& m:mappings_){const auto base=reinterpret_cast<std::uintptr_t>(m.region->Base());if(address>=base&&address-base<m.region->Size())return m.present[(address-base)/4096]!=0;}return false;}
+    void ProcMaps(NativeProcMaps& out)const {for(const auto& m:mappings_)ProcMappingMaps(reinterpret_cast<std::uintptr_t>(m.region->Base()),m.file?m.fileAccess:m.region->ProcAccess(),m.present,bool(m.shared),m.file?m.file->file:nullptr,m.fileOffset,m.module,out);}
+    static void ProcMaps(const Image& image,NativeProcMaps& out){for(const auto& m:image.mappings)ProcMappingMaps(m.region.address,m.file?m.fileAccess:m.region.access,m.present,bool(m.shared),m.file?m.file->file:nullptr,m.fileOffset,m.module,out);}
+    std::uint64_t ProcBytes()const {std::uint64_t n=0;for(const auto& m:mappings_)n+=4096*std::count(m.present.begin(),m.present.end(),1);return n;}
 private:
     static std::int64_t Validate(const Image& image, std::size_t& total) {
         total = 0;
@@ -221,6 +227,15 @@ public:
         return false;
     }
     bool HasModules() const { for(const auto& m:mappings_) if(m.module) return true; return false; }
+    void GuestExecutePages(std::vector<std::pair<std::uintptr_t,std::size_t>>& pages) const {
+        for(const auto& m:mappings_)if(m.module){
+            const auto base=reinterpret_cast<std::uintptr_t>(m.region->Base()),bias=base-m.module->low;
+            for(const auto& s:m.module->segments)if(s.flags&1)for(auto p=(s.address&~std::uint64_t(4095));p<s.address+s.size;p+=4096){
+                const auto index=static_cast<std::size_t>((p-m.module->low)/4096);
+                if(index<m.region->ProcAccess().size()&&m.region->ProcAccess()[index]==NativeRegion::Access::ExecuteRead)pages.push_back({static_cast<std::uintptr_t>(bias+p),4096});
+            }
+        }
+    }
     std::int64_t MapExecutableModule(const ModuleLayout& image,ModuleMapInfo& info) override try {
         if(!RuntimeUsesNativeFs() && !image.image.fsProfiled) return -95;
         if(!moduleHandler_ || image.high<=image.low || image.high-image.low>60*1024*1024 || !image.dynamic || (!image.interpreter.empty() && image.interpreter!=MuslInterpreter)) return -95;

@@ -1,0 +1,100 @@
+{
+  "Schema": "moco-native-proc-v1",
+  "Milestone": "M26",
+  "Mount": "/proc",
+  "Transport": "existing ExternalFuse",
+  "Authority": "RunScheduled NativeTask table",
+  "NativePidsOnly": true,
+  "ReadOnly": true,
+  "TaskLimit": 64,
+  "ClockTicks": 100,
+  "LogicalCpus": 1,
+  "States": [
+    "R",
+    "S",
+    "T",
+    "Z"
+  ],
+  "Self": true,
+  "ThreadSelf": true,
+  "ThreadDirectories": true,
+  "ProcessNames": "PR_SET_NAME and PR_GET_NAME",
+  "Arguments": "live profiled ELF argument range, or inactive VM bank",
+  "CpuAccounting": "GetThreadTimes on native worker, including synchronous syscall emulation; no separate guest kernel ticks",
+  "MemoryAccounting": "logical backed guest pages, shared VM counted once globally; not Windows working set",
+  "MemTotal": "512 MiB native VM snapshot budget, not physical Xbox RAM",
+  "LoadAverage": "continuous runnable task EMA at 1/5/15 minutes",
+  "OpenContent": "snapshot at open via buffered FUSE, no KEEP_CACHE; concurrent opens share Linux inode page cache",
+  "Applets": [
+    "ps",
+    "top"
+  ],
+  "Excluded": [
+    "smaps",
+    "sys and sysctl",
+    "host LKL tasks",
+    "Windows processes"
+  ],
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_proc.h",
+      "Sha256": "8E09D8223E37FDC6A62458C701AFA11F65158D2037DACE69B7EA72384997D135"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_process_state.h",
+      "Sha256": "477BCDAB8F2A06C1350478A5BAFE716B757FD7ADE40C76B353289065E7C794F5"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_devices.h",
+      "Sha256": "CBB4801414F819D79AD08D1AD3510A08265BC2A39DBE874D33423804CB85C29D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/external_storage.h",
+      "Sha256": "5AE1F78C58C417E1515E7D1350D1F35D384493D59E128B847A76EA38F86C61C0"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/external_fuse.h",
+      "Sha256": "A12A33E426B4B841B8D64CCEC8686441EE95698DAF33F54D0353837260E648C9"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/external_fuse.cpp",
+      "Sha256": "20020B44C4DFF1795673A35B92206A0DEDED2E5C8FE21DBD271F33FA663B4A82"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h",
+      "Sha256": "32E0AABA40F3EA4462ABA72C6CFEC613CAB4F6859A2A0723CB3541E06C9FD64D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.cpp",
+      "Sha256": "7FBEEC2F31BE407717D3DC13736AC7BD8A74559DB7A200789964B0E204285CDE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/busybox_m26.config",
+      "Sha256": "EAED1D71D22619C8FB84E5E453AE882DB8B4C7E0AE803C54B444B4EEC6197393"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/busybox_applets.h",
+      "Sha256": "0A4C892B4400014E8165997A617BA80410DAD6FF84AAEA16A115DCADA164EE84"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/build_busybox.sh",
+      "Sha256": "328A6069377EC5AA464C324BA1C0FC443CE4EF9E7E18902816C499B3DD914DCA"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-LinuxBusyBox.ps1",
+      "Sha256": "4C287F960B9D46D2265957309552322887A8E9E8456382F038B93D1CC5F47711"
+    }
+  ]
+}

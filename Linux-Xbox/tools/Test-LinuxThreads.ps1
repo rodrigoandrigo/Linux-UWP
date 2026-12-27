@@ -1,12 +1,14 @@
 #requires -Version 7.0
-param([switch]$CliOnly, [switch]$NoBuild)
+param([switch]$CliOnly, [switch]$NoBuild,[switch]$NoBuildLibc)
 $ErrorActionPreference='Stop'
 if (!$CliOnly) { throw 'This milestone is validated with -CliOnly; no package installation or registration is performed.' }
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco=[IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
 New-Item -ItemType Directory -Force -Path (Join-Path $project 'validation') | Out-Null
-& (Join-Path $PSScriptRoot 'Build-LinuxLibc.ps1') | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Thread-aware musl source build failed.' }
+if(!$NoBuildLibc){
+ & (Join-Path $PSScriptRoot 'Build-LinuxLibc.ps1') | Out-Host
+ if ($LASTEXITCODE -ne 0) { throw 'Thread-aware musl source build failed.' }
+}
 if (!$NoBuild) {
     & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Native host build failed.' }

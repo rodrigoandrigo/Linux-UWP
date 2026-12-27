@@ -1,0 +1,62 @@
+{
+  "SourceName": "dsl-2024.rc7.iso",
+  "SourceSha256": "5408C352C89D0E92DE340000FEBCB4E4159F7FB5670FB358A4DA19E473CA2504",
+  "SourceBytes": 717934592,
+  "MachineEmulation": false,
+  "Format": "live-iso",
+  "Payload": "antiX/linuxfs",
+  "PreparedRuntime": false,
+  "OriginalGraphics": "X11",
+  "Executables": [
+    {
+      "Path": "usr/bin/bash",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": "/lib/ld-linux.so.2"
+    },
+    {
+      "Path": "usr/bin/dash",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": "/lib/ld-linux.so.2"
+    },
+    {
+      "Path": "usr/bin/busybox",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": "/lib/ld-linux.so.2"
+    },
+    {
+      "Path": "usr/lib/klibc/bin/sh",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": "/lib/klibc-Mv7JYrgyuOdtrgZoFK-un_NsZqU.so"
+    },
+    {
+      "Path": "usr/lib/i386-linux-gnu/ld-linux.so.2",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": ""
+    }
+  ],
+  "Architectures": [
+    "i386"
+  ],
+  "Libc": "glibc",
+  "CanStart": false,
+  "Blockers": [
+    "ABI i386: executor nativo i386 nao implementado",
+    "loader glibc: integracao glibc nao implementada",
+    "converter para imagem rootfs perfilada antes de iniciar",
+    "desktop original requer servidor/ponte X11, ainda nao implementado"
+  ],
+  "ConsoleSupported": false,
+  "AppWaylandSupported": false,
+  "OriginalDesktopSupported": false,
+  "CatalogName": "DSL 2024 rc7 (i386)"
+}

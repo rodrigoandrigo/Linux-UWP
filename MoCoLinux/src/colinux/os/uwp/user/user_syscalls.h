@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #pragma once
 #include "user_mmu.h"
+#include "native_proc_types.h"
 #include <vector>
 
 namespace moco { namespace uwp {
@@ -18,7 +19,13 @@ public:
     virtual bool ExecPending() const { return false; }
     virtual bool TakeExecImage(std::vector<unsigned char>&, std::vector<std::uint64_t>&, NativeElfArguments&) { return false; }
     virtual std::int64_t CommitExec() { return 0; }
+    // A worker exec keeps the process leader backend, including a borrowed
+    // host owner. Equal non-null kinds authorize a noexcept state takeover.
+    virtual const void* ExecBackendKind() const {return nullptr;}
+    virtual void AdoptExec(UserSyscallBackend&) noexcept {}
     virtual NativeProcessState* ProcessState() { return nullptr; }
+    virtual std::shared_ptr<const NativeProcFiles> ProcFiles(bool) {return nullptr;}
+    virtual std::shared_ptr<UserMappedFile> PinProcFile(const std::string&) {return nullptr;}
     virtual void SetCooperative(bool) {}
     virtual bool LifecycleReady() const {return false;}
     virtual void ServiceLifecycle(UserAddressSpace&) {}

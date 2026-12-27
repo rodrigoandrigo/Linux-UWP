@@ -57,6 +57,7 @@ public:
     // Raw pointer is for a native execution backend, not unvalidated guest copy.
     void* Base() const { return base_; }
     std::size_t Size() const { return size_; }
+    const std::vector<Access>& ProcAccess()const {return access_;}
     std::uint32_t LastError() const { return error_; }
 private:
     friend class NativeMappings;

@@ -94,7 +94,7 @@ HostPcm::Snapshot HostPcm::Inspect() {
         result.available=p.packets.size()>=64?0:p.fragment*p.fragments-result.queued;result.failed=p.Failed();result.suspended=p.paused;return 0;});return result;
 }
 std::int64_t HostPcm::Configure(unsigned rate,unsigned channels,unsigned bits,unsigned capacity) {
-    if(rate<8000 || rate>192000 || channels<1 || channels>2 || (bits!=8 && bits!=16) || capacity<64 || capacity>262144 || capacity%(channels*bits/8))return -22;
+    if(rate<capabilities::RateMin || rate>capabilities::RateMax || channels<capabilities::ChannelsMin || channels>capabilities::ChannelsMax || (bits!=8 && bits!=16) || capacity<64 || capacity>262144 || capacity%(channels*bits/8))return -22;
     return impl_->Run([&]()->std::int64_t{auto& p=*impl_;if(p.Failed())return -5;
         p.rate=rate;p.channels=channels;p.bits=bits;p.fragment=capacity;p.fragments=1;p.trigger=false;
         const auto status=p.Format();if(FAILED(status)){p.failure.store(status);return -5;}return 0;});
@@ -136,7 +136,7 @@ std::int64_t HostPcm::Control(std::uint32_t command,void* output) {
             return command==0x5001 && p.Queued()?-11:0;
         case 0xc0045002:case 0xc0045003:case 0xc0045005:case 0xc0045006: {
             auto rate=p.rate,channels=p.channels,bits=p.bits;
-            if(command==0xc0045002 && value){if(value<8000 || value>192000)return -22;rate=static_cast<unsigned>(value);}
+            if(command==0xc0045002 && value){if(value<static_cast<int>(capabilities::RateMin) || value>static_cast<int>(capabilities::RateMax))return -22;rate=static_cast<unsigned>(value);}
             if(command==0xc0045003){if(value<0 || value>1)return -22;channels=static_cast<unsigned>(value+1);}
             if(command==0xc0045006 && value){if(value<1 || value>2)return -22;channels=static_cast<unsigned>(value);}
             if(command==0xc0045005 && value){if(value!=8 && value!=16)return -22;bits=value==16?16:8;}

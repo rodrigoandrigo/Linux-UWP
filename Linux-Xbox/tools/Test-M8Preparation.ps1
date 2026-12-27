@@ -1,8 +1,9 @@
 #requires -Version 7.0
-param([switch]$NoBuild)
+param([switch]$NoBuild,[string]$HostTestsPath)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $evidence=Join-Path $project 'validation'
+if(!$HostTestsPath){$HostTestsPath=Join-Path $project 'x64/HostTests/host_tests.exe'}
 if(!$NoBuild) {
  & "$PSScriptRoot/Build-M8Profiles.ps1" *> (Join-Path $evidence 'm8-profile-build.log')
  & (Join-Path $project '../MoCoLinux/src/colinux/os/uwp/kernel/build-host.cmd') *> (Join-Path $evidence 'm8-host-build.log')
@@ -31,7 +32,7 @@ try {
   Copy-Item (Join-Path $evidence $name) (Join-Path $evidence ('m8-'+$name)) -Force
  }
  $env:MOCO_COMPOSITOR_FRAME=Join-Path $evidence 'm5-scene.bgra'
- & (Join-Path $project 'x64/HostTests/host_tests.exe') *> (Join-Path $evidence 'm8-components-software.log')
+ & $HostTestsPath *> (Join-Path $evidence 'm8-components-software.log')
  if($LASTEXITCODE) {throw 'Software TLS or composed-frame components failed'}
  [pscustomobject]@{Milestone='M8';Backend='software';M7Cases=$cases;M7SoftwareTlsInstructions=$positive.softwareTlsInstructions;M6Phases=@('initial','persistence');M6SoftwareTlsInstructions=$counts;M6Checks=$desktop.Checks.Count;M6GpuReadbacks=$desktop.AcceptanceGpuReadbackChecks;FullFrameWarpReadback=$true;HardwareExecuted=$false;PackageInstalled=$false;CertificateImported=$false} | ConvertTo-Json -Depth 7 | Set-Content (Join-Path $evidence 'm8-validation.json')
 } finally {

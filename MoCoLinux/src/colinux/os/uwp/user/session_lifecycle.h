@@ -21,12 +21,12 @@ public:
     void End() {std::lock_guard<std::mutex> lock(mutex_);state_.active=false;state_.phase=Phase::Idle;owners_.fill(0);ready_=false;changed_.notify_all();}
     bool Register(unsigned role,std::uint32_t pid) {
         std::lock_guard<std::mutex> lock(mutex_);if(!Role(role) || !pid || !state_.active) return false;
-        for(unsigned i=0;i<5;++i) if(role==(1u<<i)) {if(owners_[i]!=pid) state_.acknowledged&=~role;owners_[i]=pid;}
+        for(unsigned i=0;i<6;++i) if(role==(1u<<i)) {if(owners_[i]!=pid) state_.acknowledged&=~role;owners_[i]=pid;}
         if(state_.phase==Phase::Preparing) state_.required|=role;Refresh();return true;
     }
     void Unregister(std::uint32_t pid) {
         std::lock_guard<std::mutex> lock(mutex_);
-        for(unsigned i=0;i<5;++i) if(owners_[i]==pid) {owners_[i]=0;state_.required&=~(1u<<i);state_.acknowledged&=~(1u<<i);}
+        for(unsigned i=0;i<6;++i) if(owners_[i]==pid) {owners_[i]=0;state_.required&=~(1u<<i);state_.acknowledged&=~(1u<<i);}
         Refresh();
     }
     std::uint64_t Request() {
@@ -71,10 +71,10 @@ public:
         changed_.wait(lock,[&] {return !state_.active || state_.phase!=Phase::Paused || state_.generation!=generation;});
     }
 private:
-    static bool Role(unsigned role) {return role && role<=16 && !(role&(role-1));}
-    unsigned Registered() const {unsigned mask=0;for(unsigned i=0;i<5;++i) if(owners_[i]) mask|=1u<<i;return mask;}
-    bool Owns(unsigned role,std::uint32_t pid) const {for(unsigned i=0;i<5;++i) if(role==(1u<<i)) return owners_[i]==pid;return false;}
+    static bool Role(unsigned role) {return role && role<=32 && !(role&(role-1));}
+    unsigned Registered() const {unsigned mask=0;for(unsigned i=0;i<6;++i) if(owners_[i]) mask|=1u<<i;return mask;}
+    bool Owns(unsigned role,std::uint32_t pid) const {for(unsigned i=0;i<6;++i) if(role==(1u<<i)) return owners_[i]==pid;return false;}
     void Refresh() {ready_=state_.phase==Phase::Preparing && (state_.acknowledged&state_.required)==state_.required;}
-    mutable std::mutex mutex_;std::condition_variable changed_;std::array<std::uint32_t,5> owners_{};Snapshot state_;std::atomic<bool> ready_{false};
+    mutable std::mutex mutex_;std::condition_variable changed_;std::array<std::uint32_t,6> owners_{};Snapshot state_;std::atomic<bool> ready_{false};
 };
 } }

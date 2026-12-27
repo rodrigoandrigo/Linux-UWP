@@ -18,6 +18,8 @@ struct DesktopProbeOptions {
     moco::uwp::UserDevices* devices=nullptr;
     moco::uwp::kernel::KernelBootResult* result=nullptr;
     std::function<bool(const std::vector<std::uint32_t>&)> capture;
+    const moco::uwp::kernel::RootfsOptions* rootfs=nullptr;
+    const moco::uwp::kernel::DataVolume* homeVolume=nullptr;
 };
 static int DesktopProbe(int argc,wchar_t **argv,const DesktopProbeOptions& options={})
 {
@@ -220,7 +222,7 @@ static int DesktopProbe(int argc,wchar_t **argv,const DesktopProbeOptions& optio
         if(!done) {key(27,true);output+="DESKTOP driver timeout\n";diagnostics::Emit("acceptance","driver watchdog/exception requested clean exit");}
     });
     struct JoinDriver {std::atomic<bool>& done;std::thread& thread;~JoinDriver(){done=true;if(thread.joinable())thread.join();}} join{done,driver};
-    const auto result=RunLinuxSession(devices,argv[2],nullptr,nullptr,&busybox,&interpreter,&bundle);
+    const auto result=RunLinuxSession(devices,argv[2],nullptr,nullptr,&busybox,&interpreter,&bundle,options.homeVolume,options.rootfs);
     done=true;driver.join();if(options.result) *options.result=result;
     const auto tail=devices.TakeConsoleOutput();output+=tail;
 #ifdef MOCO_LKL_CONSOLE_PROBE

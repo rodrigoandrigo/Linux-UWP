@@ -1,4 +1,4 @@
-//
+﻿//
 // DirectXPage.xaml.cpp
 // ImplementaÃ§Ã£o da classe DirectXPage.
 //
@@ -35,6 +35,50 @@ using namespace Windows::UI::Xaml::Navigation;
 using namespace concurrency;
 
 void DirectXPage::OnSessionClick(Object^, RoutedEventArgs^) { RequestLinuxSession(false); }
+namespace {
+Platform::String^ DistributionText(const std::string& value) {
+    const int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),nullptr,0);
+    if(!n)return ref new Platform::String(L"");
+    std::wstring text(static_cast<std::size_t>(n),L'\0');
+    MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,value.data(),static_cast<int>(value.size()),&text[0],n);
+    return ref new Platform::String(text.c_str());
+}
+}
+void DirectXPage::LoadDistributions() {
+    using namespace moco::uwp::kernel;
+    const std::wstring assets=std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data())+L"\\Assets";
+    if(!LoadDistributionCatalog(assets+L"\\LinuxDistributions\\catalog.tsv",assets,m_distributions)) {
+        distributionStatus->Text=L"Catálogo empacotado inválido ou ausente.";return;
+    }
+    const std::wstring local=std::wstring(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data())+L"\\Distributions";
+    std::vector<DistributionEntry> additional;
+    const bool loaded=LoadDistributionCatalog(local+L"\\catalog.tsv",local,additional);
+    bool conflict=false;
+    if(loaded)for(const auto& item:additional) {
+        bool duplicate=false;for(const auto& prior:m_distributions)if(prior.id==item.id)duplicate=true;
+        if(duplicate||m_distributions.size()>=64){conflict=true;continue;}
+        m_distributions.push_back(item);
+    }
+    if(conflict)moco::uwp::diagnostics::Emit("distribution","Local catalog: duplicate ID or entry limit; entry ignored");
+    for(const auto& item:m_distributions)distributionSelector->Items->Append(DistributionText(item.name));
+    distributionMode->SelectedIndex=1;distributionSelector->SelectedIndex=0;
+}
+void DirectXPage::OnDistributionChanged(Object^,SelectionChangedEventArgs^) {
+    const int index=distributionSelector->SelectedIndex;
+    if(index<0||static_cast<std::size_t>(index)>=m_distributions.size()||distributionMode->SelectedIndex<0)return;
+    const auto& item=m_distributions[static_cast<std::size_t>(index)];
+    const auto blocker=moco::uwp::kernel::DistributionBlocker(item,distributionMode->SelectedIndex==1);
+    distributionStatus->Text=DistributionText(item.architecture+" / "+item.libc+". "+(blocker.empty()?"Pronta. Rootfs persistente por distribuicao. Desktop: sessao Wayland do app.":blocker));
+    distributionButton->IsEnabled=sessionButton->IsEnabled&&blocker.empty();
+}
+void DirectXPage::OnDistributionClick(Object^, RoutedEventArgs^) {
+    const int index=distributionSelector->SelectedIndex;
+    if(!sessionButton->IsEnabled||index<0||static_cast<std::size_t>(index)>=m_distributions.size())return;
+    const auto& item=m_distributions[static_cast<std::size_t>(index)];
+    m_distributionConsole=distributionMode->SelectedIndex==0;
+    if(!moco::uwp::kernel::DistributionBlocker(item,!m_distributionConsole).empty())return;
+    m_selectedDistribution=item;m_distributionSession=true;RequestLinuxSession(false);
+}
 void DirectXPage::RequestLinuxPersistenceCheck() { m_terminalPersistenceCheck = true; RequestLinuxSession(true); }
 void DirectXPage::RequestLinuxProgramTest(Platform::String^ name, bool preserveFiles)
 {
@@ -112,6 +156,23 @@ void DirectXPage::RequestQueuedLinuxTest()
     }
     RequestLinuxScriptTest(ref new Platform::String(script.c_str()));
 }
+void DirectXPage::OnUsbScanClick(Object^,RoutedEventArgs^)
+{
+    usbScanButton->IsEnabled=false;usbStatus->Text=L"Consultando dispositivos USB acess\u00edveis...";
+    auto page=this;auto dispatcher=Dispatcher;
+    ThreadPool::RunAsync(ref new WorkItemHandler([page,dispatcher](IAsyncAction^) {
+        std::wstring message;try {
+            auto storage=moco::uwp::CreateRemovableStorage();auto error=storage->Initialize();std::vector<moco::uwp::ExternalItem> roots;
+            if(!error)error=storage->List(1,roots);storage->Finish();
+            if(error)message=L"USB indispon\u00edvel ou sem permiss\u00e3o. Consulte linux-runtime.jsonl.";
+            else if(roots.empty())message=L"Nenhum dispositivo USB acess\u00edvel foi encontrado. Conecte a m\u00eddia e atualize.";
+            else message=L"USB: "+std::to_wstring(roots.size())+L" dispositivo(s). No Linux: ls /mnt/usb (leitura e escrita).";
+            moco::uwp::diagnostics::Emit("usb","discovery; roots="+std::to_string(roots.size())+"; status="+std::to_string(error));
+        }catch(...) {message=L"Falha ao consultar USB. Consulte linux-runtime.jsonl.";}
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([page,message] {page->usbStatus->Text=ref new Platform::String(message.c_str());page->usbScanButton->IsEnabled=true;}));
+    }));
+}
+
 void DirectXPage::OnTerminalSend(Object^, RoutedEventArgs^)
 {
     m_consoleSendAccepted=false;
@@ -122,9 +183,9 @@ void DirectXPage::OnTerminalSend(Object^, RoutedEventArgs^)
     std::string input(static_cast<std::size_t>(count), '\0');
     if (count) WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), &input[0], count, nullptr, nullptr);
     input += '\n';
-    if(input=="session\n" || input=="desktop\n" || input=="wayland\n")m_main->GetGuestDevices().ResetInput();
+    if(!m_distributionConsole && (input=="session\n" || input=="desktop\n" || input=="wayland\n"))m_main->GetGuestDevices().ResetInput();
     if (input.size() > 255) { terminalOutput->Text += L"\nComando excede 254 bytes UTF-8."; return; }
-    if (moco::uwp::SubmitConsole(m_main->GetGuestDevices(),m_consoleSession,input)) {
+    if (m_distributionConsole?m_main->GetGuestDevices().FeedConsole(input):moco::uwp::SubmitConsole(m_main->GetGuestDevices(),m_consoleSession,input)) {
         m_consoleSendAccepted=true;terminalCommand->Text = L"";
         if(m_consoleSession.requested) {terminalCommand->IsEnabled=false;terminalSend->IsEnabled=false;waylandButton->IsEnabled=false;}
     } else {
@@ -143,9 +204,15 @@ void DirectXPage::DrainTerminal()
     m_consoleSession.Observe(output);
     if(!m_terminalValidation) {
         if(m_consoleSession.ready && !m_consoleSession.desktop)m_controlsHiddenForInteraction=false;
-        waylandButton->IsEnabled=m_consoleSession.CanOpenDesktop();
+        waylandButton->IsEnabled=!m_distributionConsole && m_consoleSession.CanOpenDesktop();
         waylandButton->Content=m_consoleSession.desktop?"Desktop aberto":"Abrir desktop";
-        terminalCommand->IsEnabled=!m_consoleSession.desktop && !m_consoleSession.requested;terminalSend->IsEnabled=terminalCommand->IsEnabled;
+        terminalCommand->IsEnabled=m_distributionConsole || (!m_consoleSession.desktop && !m_consoleSession.requested);terminalSend->IsEnabled=terminalCommand->IsEnabled;
+        if(!m_distributionConsole && m_consoleSession.desktop) {
+            terminalPanel->Visibility=Windows::UI::Xaml::Visibility::Collapsed;EnterInteractiveDesktop();
+        }
+        if(m_consoleSession.desktop)sessionState->Text=L"Desktop Linux ativo";
+        else if(m_distributionConsole)sessionState->Text=L"Console da distribuição ativo";
+        else if(m_consoleSession.ready)sessionState->Text=L"Console Linux pronto; preparando a sessão gráfica";
         if(m_consoleSession.desktop) acceptanceStatus->Text=L"Desktop ativo. Use o Terminal dentro do desktop; ao sair da sessÃ£o, este console volta a aceitar comandos.";
     }
     const auto text=m_consoleDecoder.Feed(output);
@@ -221,6 +288,8 @@ void DirectXPage::RequestLinuxSession(bool validation)
 {
     if (!sessionButton->IsEnabled || !m_main) return;
     sessionButton->IsEnabled = false;
+    distributionButton->IsEnabled = false;
+    distributionSelector->IsEnabled=false;distributionMode->IsEnabled=false;
     lifecycleAcceptanceButton->IsEnabled=false;
     acceptancePersistenceButton->IsEnabled = false;
     nativeSmokeButton->IsEnabled = false;
@@ -228,6 +297,12 @@ void DirectXPage::RequestLinuxSession(bool validation)
     diagnosticPanel->Visibility = Windows::UI::Xaml::Visibility::Collapsed;
     if(!validation) {acceptanceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;acceptancePersistenceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;lifecycleAcceptanceButton->Visibility=Windows::UI::Xaml::Visibility::Collapsed;dashboardControls->Visibility=Windows::UI::Xaml::Visibility::Collapsed;}
     terminalCommand->IsEnabled = true; terminalSend->IsEnabled = true; waylandButton->IsEnabled = false;
+    if(!validation){
+        sessionTitle->Text=m_distributionSession?DistributionText(m_selectedDistribution.name):L"Ambiente Linux LKL";
+        sessionState->Text=L"Inicializando kernel e ambiente Linux...";
+        controlsPanel->Visibility=Windows::UI::Xaml::Visibility::Collapsed;controlsToggle->Content=L"Mostrar controles";
+        terminalPanel->Visibility=m_distributionConsole?Windows::UI::Xaml::Visibility::Visible:Windows::UI::Xaml::Visibility::Collapsed;
+    }
     m_terminalValidation = validation;
     m_scriptedInput = validation;
     if (validation) {
@@ -240,7 +315,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
     m_terminalTimer->Interval = Windows::Foundation::TimeSpan{1000000};
     m_terminalTimer->Tick += ref new EventHandler<Object^>(this, &DirectXPage::OnTerminalTick);
     m_terminalTimer->Start();
-    if (!validation) m_main->GetGuestDevices().FeedConsole("uname\n");
+    if (!validation) m_main->GetGuestDevices().FeedConsole(m_distributionSession?(m_distributionConsole?"cat /etc/os-release\nuname\n":"session\n"):"session\n");
     auto page = this;
     auto dispatcher = Dispatcher;
     ThreadPool::RunAsync(ref new WorkItemHandler([page, dispatcher](IAsyncAction^)
@@ -262,13 +337,32 @@ void DirectXPage::RequestLinuxSession(bool validation)
                 FlushFileBuffers(file); CloseHandle(file);
             }
         }
-        const std::wstring image = local + (page->m_terminalValidation ? L"\\linux-home-validation.img" : L"\\linux-home.img");
+        std::wstring image = local + (page->m_terminalValidation ? L"\\linux-home-validation.img" : L"\\linux-home.img");
+        if(page->m_distributionSession && page->m_selectedDistribution.homePolicy=="private") {
+            const auto& id=page->m_selectedDistribution.id;
+            image=local+L"\\linux-home-"+std::wstring(id.begin(),id.end())+L".img";
+        }
+        const std::wstring homeImage=image;
         const std::wstring seed = std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data()) + L"\\Assets\\LinuxHomeSeed.img";
         const bool copied = CopyFileFromAppW(seed.c_str(), image.c_str(), TRUE) != FALSE;
         const DWORD copyError = copied ? ERROR_SUCCESS : GetLastError();
         moco::uwp::kernel::KernelBootResult result;
         moco::uwp::kernel::SetKernelLogFile((local + L"\\linux-kernel-session.log").c_str());
         if (copied || copyError == ERROR_FILE_EXISTS || copyError == ERROR_ALREADY_EXISTS) {
+            moco::uwp::kernel::RootfsOptions distribution;
+            moco::uwp::kernel::DataVolume distributionHome;
+            std::int64_t rootfsReady=0;
+            if(page->m_distributionSession){
+                const auto& selected=page->m_selectedDistribution;
+                image=local+L"\\linux-rootfs-"+std::wstring(selected.id.begin(),selected.id.end())+L".img";
+                const auto rootSeed=moco::uwp::kernel::DistributionImagePath(selected);
+                if(!moco::uwp::kernel::VerifyDistributionImage(selected))rootfsReady=-74;
+                else if(!CopyFileFromAppW(rootSeed.c_str(),image.c_str(),TRUE)){const auto e=GetLastError();if(e!=ERROR_FILE_EXISTS&&e!=ERROR_ALREADY_EXISTS)rootfsReady=-5;}
+                distribution.console=page->m_distributionConsole;distribution.shell=selected.shell;
+                distributionHome.path=homeImage;distributionHome.filesystem="minix";distributionHome.readOnly=false;
+                report<<L"Distribuicao: "+std::wstring(selected.id.begin(),selected.id.end())+L"; rootfs persistente; /home preservado.\n";
+                moco::uwp::diagnostics::Emit("distribution","id="+selected.id+"; mode="+(distribution.console?"console":"app-wayland")+"; prepare="+std::to_string(rootfsReady));
+            }
             const std::wstring userspace = std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data()) + L"\\Assets\\LinuxUserspace\\busybox.elf";
             moco::uwp::kernel::ExecImage bundled;
             const auto loaded = moco::uwp::kernel::LoadHostExecPackage(userspace.c_str(), (userspace + L".moco").c_str(), bundled);
@@ -278,9 +372,11 @@ void DirectXPage::RequestLinuxSession(bool validation)
             moco::uwp::kernel::GraphicsBundle graphics;
             const std::wstring graphicsPath=std::wstring(Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data())+L"\\Assets\\LinuxGraphics";
             const auto graphicsStatus=loaderStatus?loaderStatus:moco::uwp::kernel::LoadHostGraphicsBundle(graphicsPath.c_str(),graphics);
+            if(!page->m_terminalValidation)page->m_main->GetGuestDevices().SetExternalStorage(moco::uwp::CreateRemovableStorage());
             moco::uwp::kernel::DataVolume data;
-            const bool hasData=!page->m_terminalValidation && moco::uwp::kernel::OptionalDataVolume(local,data);
-            if (!loaded && !loaderStatus && !graphicsStatus) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled,&interpreter,&graphics,hasData?&data:nullptr);
+            const bool hasData=!page->m_terminalValidation && !page->m_distributionSession && moco::uwp::kernel::OptionalDataVolume(local,data);
+            if(rootfsReady){result.status=result.rootfsStatus=rootfsReady;report<<L"Falha ao preparar a imagem rootfs; nenhum disco foi recriado.\n";}
+            else if (!loaded && !loaderStatus && !graphicsStatus) result = moco::uwp::kernel::RunLinuxSession(page->m_main->GetGuestDevices(), image.c_str(), nullptr, nullptr, &bundled,&interpreter,&graphics,page->m_distributionSession?&distributionHome:hasData?&data:nullptr,page->m_distributionSession?&distribution:nullptr);
             else if(!loaded && !loaderStatus) { result.status=graphicsStatus; result.terminalStatus=graphicsStatus; report << L"Falha ao validar Wayland: " << graphicsStatus << L"\n"; }
             else if(!loaded) { result.status=loaderStatus; result.terminalStatus=loaderStatus; report << L"Falha ao validar o loader musl: " << loaderStatus << L"\n"; }
             else { result.status = loaded; result.terminalStatus = loaded; report << L"Falha ao validar o userspace Linux empacotado: " << loaded << L"\n"; }
@@ -299,6 +395,7 @@ void DirectXPage::RequestLinuxSession(bool validation)
             render = page->m_main->ExportRenderedFrame(path.c_str());
         }
         report << L"\nSESSION status=" << result.status << L"; terminal=" << result.terminalStatus
+               << L"; rootfs=" << result.rootfsStatus << L"; rootfs_unmount=" << result.rootfsUnmount
                << L"; exit=" << result.terminalExit << L"; syscalls=" << result.terminalSyscalls
                << L"; data_mount=" << result.dataMount << L"; data_readonly=" << result.dataReadOnly
                << L"; framebuffer=" << validImage << L"; halt=" << result.halt << L"; render=" << render
@@ -317,6 +414,8 @@ void DirectXPage::RequestLinuxSession(bool validation)
         {
             page->m_terminalTimer->Stop();
             page->DrainTerminal();
+            page->sessionState->Text=L"Sessão encerrada. Reabra o app para iniciar outro ambiente.";
+            page->terminalPanel->Visibility=Windows::UI::Xaml::Visibility::Visible;
             page->terminalCommand->IsEnabled = false; page->terminalSend->IsEnabled = false; page->waylandButton->IsEnabled = false;
             page->m_terminalTranscript += summary->Data();
             page->m_terminalTranscript += L"Sessao encerrada. Reinicie o app para iniciar novamente.\nSESSION COMPLETE\n";
@@ -504,6 +603,7 @@ DirectXPage::DirectXPage():
 	m_inputLoopWorker = ThreadPool::RunAsync(workItemHandler, WorkItemPriority::High, WorkItemOptions::TimeSliced);
 
 	m_main->StartRenderLoop();
+    LoadDistributions();
 }
 
 DirectXPage::~DirectXPage()
@@ -715,6 +815,7 @@ void DirectXPage::OnPointerWheel(Object^, PointerEventArgs^ e)
 void DirectXPage::OnWaylandClick(Object^, Windows::UI::Xaml::RoutedEventArgs^)
 {
     m_desktopRequestAccepted=false;
+    if(m_distributionConsole)return;
     if(m_main && (!m_scriptedInput || m_functionalDispatch) && m_consoleSession.CanOpenDesktop()) {
         if(!moco::uwp::OpenConsoleDesktop(m_main->GetGuestDevices(),m_consoleSession)) {
             acceptanceStatus->Text=L"NÃ£o foi possÃ­vel abrir o desktop: entrada indisponÃ­vel. Aguarde a retomada da sessÃ£o.";return;

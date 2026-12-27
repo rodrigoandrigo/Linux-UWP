@@ -1,0 +1,103 @@
+{
+  "Schema": "moco-native-ipc-v1",
+  "Milestone": "M29",
+  "KernelObjectsAuthoritative": true,
+  "Sysv": [
+    "shared memory",
+    "semaphores",
+    "messages"
+  ],
+  "PosixQueues": true,
+  "SemUndo": true,
+  "SharedMemory": "existing LKL shm object and file; native MapFile/MAP_SHARED sections; kernel permissions, nattch and RMID lifetime",
+  "ShmAttachPrivateService": "-0x4d4f4355",
+  "ShmMaxBytes": 67108864,
+  "AttachmentsPerVm": 128,
+  "Waits": "existing cooperative I/O scheduler; SysV mutation epochs, POSIX kernel poll and real-time deadlines",
+  "SemopMax": 500,
+  "SysvMessageMaxBytes": 8192,
+  "PosixTransferMaxBytes": 1048576,
+  "SemidDsNativeBytes": 104,
+  "SemidDsLklBytes": 88,
+  "ShmidDsBytes": 112,
+  "MsqidDsBytes": 120,
+  "MqAttrBytes": 64,
+  "Fork": "shared objects and copied attachments, independent SEM_UNDO",
+  "Threads": "shared VM attachments and CLONE_SYSVSEM undo state",
+  "Exec": "detaches SHM, closes CLOEXEC queues, preserves SEM_UNDO",
+  "Notifications": [
+    "SIGEV_NONE",
+    "SIGEV_SIGNAL through M28 native queues",
+    "SIGEV_THREAD through musl pthreads/netlink"
+  ],
+  "IpcNamespaces": true,
+  "Readiness": [
+    "poll",
+    "epoll"
+  ],
+  "Namespace": "real LKL IPC namespaces, unshare/clone/setns and referenced nsfs descriptors",
+  "NativePids": "control APIs report frontend PIDs; kernel diagnostic proc tables retain LKL task identity",
+  "Limitations": [
+    "no arbitrary credentials",
+    "SHM_EXEC and SHM_REMAP unsupported; explicit addresses require existing 64 KiB host alignment",
+    "extended IPC_INFO and IPC_STAT index enumeration unsupported",
+    "cooperative delivery and existing task/memory limits"
+  ],
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "KernelSources": [
+    {
+      "Path": "ipc/shm.c",
+      "Sha256": "FA9344B241DEA9DCBC5B43918F257E94E915FC329763F140DB3C77BBC4D0E11A"
+    },
+    {
+      "Path": "ipc/sem.c",
+      "Sha256": "90CEB133A960BE01B8C6F865A931752594DF83A6C9DBEE9D92853974CB1C8943"
+    },
+    {
+      "Path": "ipc/msg.c",
+      "Sha256": "E3ECA8AB0C928BED3A9ED068BEC080853920A65C317E8DB7EEF662ACBA144882"
+    },
+    {
+      "Path": "ipc/mqueue.c",
+      "Sha256": "1A5E303A19AD39B9C49F5C6304988F4C9E5D6F07808EF5D44D08098FA89237B5"
+    },
+    {
+      "Path": "arch/lkl/kernel/syscalls.c",
+      "Sha256": "7D4E3980E92F5604DA91E5DA49CBB0CD12DF36A4218557F2C311A15FE348C04D"
+    }
+  ],
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_ipc.h",
+      "Sha256": "43D6B44076CE92727EDBCEA720744F391E59A42EE8E0C81D99314313BFFD40E0"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_native_patches.py",
+      "Sha256": "393AB2E9B6E9AD655181E0F20824FF095F8AB352A96AB7F66B10EE27AA7274E6"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_ipc_patches.py",
+      "Sha256": "FB392FEDAEEB38899EA4C25292CBBBA3B03EB483454D01C72DDABB6CE4A75797"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/build_kernel.sh",
+      "Sha256": "438A67A6CFC50DF96F839EB7242677762FF89E0627398F29CA0615B268E0F9A3"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    }
+  ]
+}

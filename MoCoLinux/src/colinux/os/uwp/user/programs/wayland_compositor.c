@@ -8,6 +8,7 @@
 #include "libweston/backend.h"
 #include "libweston/libweston-internal.h"
 #include "../graphics_transport.h"
+#include "weston_gpu_api.h"
 #include "graphics_keymap.h"
 #include <sys/ioctl.h>
 #include <sys/wait.h>
@@ -22,7 +23,7 @@
 #include "session_checkpoint.h"
 #include "session_store.h"
 
-struct window { struct wl_list link; struct weston_desktop_surface *desktop; struct weston_view *view; int x,y; };
+struct window { struct wl_list link; struct weston_desktop_surface *desktop; struct weston_view *view; int x,y,last_width,last_height; };
 struct shell {
     struct wl_display *display;
     struct weston_compositor *compositor;
@@ -31,10 +32,10 @@ struct shell {
     struct wl_list windows;
     struct window *active;
     struct wl_event_source *timer;
-    int fb,input,failed,test,children[4],reaped,added,frames,ticks,session,control,restarts,session_started;
+    int fb,input,failed,test,children[5],reaped,added,frames,ticks,session,control,restarts,session_started;
     unsigned char keys[256],buttons[3];
     int px,py,drag_x,drag_y,dragging,start_x,start_y,start_width,start_height,edges;
-    int recovery;unsigned recovery_mask;
+    int recovery;unsigned recovery_mask;int gpu;
 };
 struct output_api { int (*present)(void *,int,int,int,void *); void *data; };
 static int log_message(const char *format,va_list args) { return vfprintf(stderr,format,args); }
@@ -42,10 +43,20 @@ static void quit(struct weston_compositor *compositor) { wl_display_terminate(co
 static int present(void *pixels,int width,int height,int pitch,void *data)
 {
     struct shell *s=data;
+    if(s->gpu)return 0;
     struct moco_frame frame={1,width,height,0,(uintptr_t)pixels,pitch};
     if(ioctl(s->fb,MOCO_FRAME_PRESENT,&frame)<0) { s->failed=1; return -1; }
     if(++s->frames==2) puts("wayland: libweston Pixman output active");
     return 0;
+}
+static int present_gpu(const struct moco_gpu_frame *frame,void *data) {
+    struct shell *s=data;
+    if(!frame || ioctl(s->fb,MOCO_GPU_PRESENT,frame)<0){s->failed=1;weston_compositor_exit(s->compositor);return -1;}
+    if(++s->frames==2)puts("wayland: libweston UWP GPU scene active");return 0;
+}
+static int read_gpu(void *pixels,uint32_t x,uint32_t y,uint32_t width,uint32_t height,void *data) {
+    struct shell *s=data;struct moco_gpu_readback readback={1,x,y,width,height,0,(uintptr_t)pixels,width*4};
+    return ioctl(s->fb,MOCO_GPU_READBACK,&readback);
 }
 static void activate(struct shell *s,struct window *w)
 {
@@ -73,7 +84,7 @@ static void added(struct weston_desktop_surface *desktop,void *data)
     if(s->session && app) {
         if(!strcmp(app,"moco.files")) {w->x=40;w->y=70;width=470;height=550;}
         if(!strcmp(app,"moco.editor")) {w->x=550;w->y=70;width=680;height=320;}
-        if(!strcmp(app,"moco.terminal")) {w->x=550;w->y=410;width=680;height=290;}
+        if(!strcmp(app,"moco.terminal") || !strcmp(app,"moco.foot")) {w->x=550;w->y=410;width=680;height=290;}
     }
     weston_desktop_surface_set_user_data(desktop,w);
     wl_list_insert(s->windows.prev,&w->link); ++s->added;
@@ -95,6 +106,10 @@ static void committed(struct weston_desktop_surface *desktop,int32_t sx,int32_t 
     struct window *w=weston_desktop_surface_get_user_data(desktop);
     struct weston_surface *surface=weston_desktop_surface_get_surface(desktop);
     if(!w || !surface->width) return;
+    const char *app=weston_desktop_surface_get_app_id(desktop);
+    if(app && !strcmp(app,"moco.foot") && (w->last_width!=surface->width || w->last_height!=surface->height)){
+        printf("wayland: Foot buffer %dx%d\n",surface->width,surface->height);w->last_width=surface->width;w->last_height=surface->height;
+    }
     if(!w->view->is_mapped) {
         weston_view_set_position(w->view,w->x,w->y);
         weston_layer_entry_insert(&s->layer.view_list,&w->view->layer_link);
@@ -111,17 +126,18 @@ static void resize(struct weston_desktop_surface *desktop,struct weston_seat *se
     struct shell *s=data;
     struct weston_pointer *p=weston_seat_get_pointer(seat);
     struct window *w=weston_desktop_surface_get_user_data(desktop);
-    if(!p || !w || !p->button_count || p->grab_serial!=serial || p->focus!=w->view) return;
+    if(!p || !w || !p->button_count || p->grab_serial!=serial || !p->focus || weston_surface_get_main_surface(p->focus->surface)!=w->view->surface) return;
     if(!edges || (edges&~15) || ((edges&3)==3) || ((edges&12)==12)) return;
     activate(s,w); s->dragging=2; s->edges=edges; s->drag_x=s->px; s->drag_y=s->py;
-    s->start_x=w->x;s->start_y=w->y;s->start_width=w->view->surface->width;s->start_height=w->view->surface->height;
+    const struct weston_geometry geometry=weston_desktop_surface_get_geometry(desktop);
+    s->start_x=w->x;s->start_y=w->y;s->start_width=geometry.width;s->start_height=geometry.height;
     weston_desktop_surface_set_resizing(desktop,true); puts("wayland: resize started");
 }
 static void move(struct weston_desktop_surface *desktop,struct weston_seat *seat,uint32_t serial,void *data)
 {
     struct shell *s=data; struct weston_pointer *p=weston_seat_get_pointer(seat);
     struct window *w=weston_desktop_surface_get_user_data(desktop);
-    if(!p || !w || !p->button_count || p->grab_serial!=serial || p->focus!=w->view) return;
+    if(!p || !w || !p->button_count || p->grab_serial!=serial || !p->focus || weston_surface_get_main_surface(p->focus->surface)!=w->view->surface) return;
     activate(s,w); s->dragging=1; s->drag_x=s->px-w->x; s->drag_y=s->py-w->y;
 }
 static void maximize(struct weston_desktop_surface *d,bool enabled,void *data)
@@ -176,7 +192,8 @@ static int tick(void *data)
             if(s->buttons[e.code-272]==!!e.value) {if(!e.value)puts("wayland: unmatched button release ignored");continue;}
             notify_motion_absolute(&s->seat,&now,s->px,s->py);
             struct weston_pointer *p=weston_seat_get_pointer(&s->seat);
-            if(e.value && p->focus && weston_surface_is_desktop_surface(p->focus->surface)) activate(s,weston_desktop_surface_get_user_data(weston_surface_get_desktop_surface(p->focus->surface)));
+            struct weston_surface *main=p->focus?weston_surface_get_main_surface(p->focus->surface):NULL;
+            if(e.value && main && weston_surface_is_desktop_surface(main)) activate(s,weston_desktop_surface_get_user_data(weston_surface_get_desktop_surface(main)));
             else if(e.value && !p->focus)clear_focus(s,&now,"background");
             s->buttons[e.code-272]=!!e.value; notify_button(&s->seat,&now,e.code,e.value?1:0);
             if(!e.value) { if(s->dragging==2 && s->active) weston_desktop_surface_set_resizing(s->active->desktop,false); s->dragging=0; }
@@ -222,6 +239,11 @@ int main(int argc,char **argv)
     s.compositor->exit=quit; s.compositor->idle_time=0;
     struct output_api output_api={present,&s};
     if(weston_plugin_api_register(s.compositor,"moco-uwp-output-v1",&output_api,sizeof output_api)<0) return 3;
+    struct moco_gpu_caps caps={0};struct moco_gpu_api gpu_api={present_gpu,read_gpu,&s};
+    if(ioctl(s.fb,MOCO_GPU_QUERY,&caps)==0 && caps.version==1 && caps.available) {
+        if(weston_plugin_api_register(s.compositor,"moco-uwp-gpu-v1",&gpu_api,sizeof gpu_api)<0)return 3;s.gpu=1;
+        printf("wayland: GPU composition negotiated; hardware=%u\n",caps.hardware);
+    }else puts("wayland: GPU composition unavailable; Pixman fallback selected");
     struct weston_headless_backend_config config={.base={WESTON_HEADLESS_BACKEND_CONFIG_VERSION,sizeof config},.use_pixman=true};
     if(weston_compositor_load_backend(s.compositor,WESTON_BACKEND_HEADLESS,&config.base)<0) return 4;
     const struct weston_windowed_output_api *api=weston_windowed_output_get_api(s.compositor);

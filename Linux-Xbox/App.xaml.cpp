@@ -1,4 +1,4 @@
-//
+﻿//
 // App.xaml.cpp
 // Implementação da classe App.
 //
@@ -105,6 +105,8 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 	if (e->Arguments == "native-smoke") m_directXPage->RequestNativeSmoke();
 	if (e->Arguments == "kernel-boot") m_directXPage->RequestKernelBoot();
     if(e->Arguments=="xbox-acceptance") m_directXPage->RequestXboxAcceptance(nullptr,false);
+    if(e->Arguments=="xbox-m41") m_directXPage->RequestM41Probe();
+    if(e->Arguments=="xbox-elf32") m_directXPage->RequestElf32Probe();
     if(e->Arguments=="xbox-m7") m_directXPage->RequestM7Probe();
     if(e->Arguments=="xbox-m95") m_directXPage->RequestSessionRecovery();
     if(e->Arguments=="xbox-m9") m_directXPage->RequestLifecycleAcceptance();
@@ -121,7 +123,7 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
         m_directXPage->RequestLinuxProgramTest(ref new Platform::String(arguments.substr(importPrefix.size()).c_str()), false);
     if (arguments.compare(0, readPrefix.size(), readPrefix) == 0)
         m_directXPage->RequestLinuxProgramTest(ref new Platform::String(arguments.substr(readPrefix.size()).c_str()), true);
-    if (arguments.empty()) {m_directXPage->RequestQueuedLinuxTest();m_directXPage->TryAutomaticRecovery();}
+    if (arguments.empty() && !m_directXPage->TryCollectM41()) {m_directXPage->RequestQueuedLinuxTest();}
 }
 /// <summary>
 /// Chamado quando a execução do aplicativo está sendo suspensa.  O estado do aplicativo é salvo
@@ -130,6 +132,18 @@ void App::OnLaunched(Windows::ApplicationModel::Activation::LaunchActivatedEvent
 /// </summary>
 /// <param name="sender">A fonte da solicitação de suspensão.</param>
 /// <param name="e">Detalhes sobre a solicitação de suspensão.</param>
+void App::OnFileActivated(Windows::ApplicationModel::Activation::FileActivatedEventArgs^ e)
+{
+    auto frame=dynamic_cast<Frame^>(Window::Current->Content);
+    if(!frame) {
+        Windows::UI::Core::SystemNavigationManager::GetForCurrentView()->BackRequested+=ref new Windows::Foundation::EventHandler<Windows::UI::Core::BackRequestedEventArgs^>([](Platform::Object^,Windows::UI::Core::BackRequestedEventArgs^ args){args->Handled=true;});
+        frame=ref new Frame();frame->NavigationFailed+=ref new Windows::UI::Xaml::Navigation::NavigationFailedEventHandler(this,&App::OnNavigationFailed);Window::Current->Content=frame;
+    }
+    if(!frame->Content)frame->Navigate(TypeName(DirectXPage::typeid));
+    m_directXPage=dynamic_cast<DirectXPage^>(frame->Content);Window::Current->Activate();
+    moco::uwp::diagnostics::Emit("usb","file activation; items="+std::to_string(e->Files->Size)+"; automatic execution=false");
+}
+
 void App::OnSuspending(Object^ sender, SuspendingEventArgs^ e)
 {
     moco::uwp::TraceProcess("suspend.hook.enter");

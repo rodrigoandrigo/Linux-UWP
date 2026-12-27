@@ -1,0 +1,44 @@
+[
+  {
+    "Name": "foot-1.13.1",
+    "Url": "https://deb.debian.org/debian/pool/main/f/foot/foot_1.13.1.orig.tar.gz",
+    "Sha256": "76F94E8F2698749F4B78476A0D01DA949C67DC6FC7ED3717238E99A9BC1BE4D6"
+  },
+  {
+    "Name": "fcft-3.1.5",
+    "Url": "https://deb.debian.org/debian/pool/main/f/fcft/fcft_3.1.5.orig.tar.gz",
+    "Sha256": "B383510A0D6C09A953B3B5CD14472083F3E3357F62B45C9F685AF1EEE0A10376"
+  },
+  {
+    "Name": "freetype-2.12.1",
+    "Url": "https://deb.debian.org/debian/pool/main/f/freetype/freetype_2.12.1+dfsg.orig.tar.xz",
+    "Sha256": "7DEDB6B9ADF331559DAEA614A83B8DE42A753E685EC8E1C4BDB4529EB880B0D1"
+  },
+  {
+    "Name": "fontconfig-2.14.1",
+    "Url": "https://deb.debian.org/debian/pool/main/f/fontconfig/fontconfig_2.14.1.orig.tar.xz",
+    "Sha256": "298E883F6E11D2C5E6D53C8A8394DE58D563902CFAB934E6BE12FB5A5F361EF0"
+  },
+  {
+    "Name": "expat-2.5.0",
+    "Url": "https://deb.debian.org/debian/pool/main/e/expat/expat_2.5.0.orig.tar.gz",
+    "Sha256": "AB00EE05C7067FD10A35C5D2A4922EBBA746DDD50FF83B79C828DA17BBDF1757"
+  },
+  {
+    "Name": "tllist-1.0.4",
+    "Url": "https://deb.debian.org/debian/pool/main/t/tllist/tllist_1.0.4.orig.tar.gz",
+    "Sha256": "CB78C201C3D0F2CCD03C52DCA355D2F3650AC1B36F4D91D30B056C3F8C55EE85"
+  },
+  {
+    "Name": "dejavu-core-2.37-6",
+    "Url": "https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-6_all.deb",
+    "Sha256": "8892669E51AAB4DC56682C8E39D8DDB7D70FAD83C369344E1E240BF3CA22BB76",
+    "Deb": true
+  },
+  {
+    "Name": "gperf-3.1",
+    "Url": "https://ftp.gnu.org/gnu/gperf/gperf-3.1.tar.gz",
+    "Sha256": "588546B945BBA4B70B6A3A616E80B4AB466E3F33024A352FC2198112CDBB3AE2",
+    "HostOnly": true
+  }
+]

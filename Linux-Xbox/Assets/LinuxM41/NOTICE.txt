@@ -1,0 +1,2 @@
+M41 native i386/GS:0 feasibility fixture. GPL-2.0-or-later. Source: MoCoLinux/src/colinux/os/uwp/user/programs/m41_probe.S
+Contains a deliberate UD2 entry for an isolated, checkpointed test. May end the process. No emulator or distribution code.

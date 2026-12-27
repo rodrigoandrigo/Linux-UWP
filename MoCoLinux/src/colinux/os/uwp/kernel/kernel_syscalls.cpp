@@ -1,8 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "kernel_syscalls.h"
+#include "mount_options.h"
+#include "../user/d3d12_bridge.h"
 #include "lkl_host_ops.h"
 #include "stat_abi.h"
 #include "lkl_disk.h"
+#include "lkl_host_api.h"
 #include "../user/diagnostic_log.h"
 #include "../user/process_diagnostics.h"
 #include "../user/user_devices.h"
@@ -12,23 +15,33 @@
 #include <new>
 #include <string>
 #include <vector>
+#include <map>
 extern "C" int64_t lkl_syscall(int64_t, int64_t*);
 #include "kernel_notifications.h"
 #include "kernel_host_io.h"
 #include "kernel_network.h"
 #include "kernel_alsa.h"
 #include "kernel_audio.h"
+#include "kernel_drm.h"
 namespace moco { namespace uwp { namespace kernel {
 namespace {
 std::size_t backendCount=0;
+std::vector<KernelSyscalls*> nativeBackends;
+std::map<std::uint64_t,std::weak_ptr<NativeProcessState::Terminal>> nativeTerminals;
 std::int64_t MappingCall(std::int64_t number,std::int64_t a=0,std::int64_t b=0,std::int64_t c=0,std::int64_t d=0,std::int64_t e=0) {
     std::int64_t args[]={a,b,c,d,e,0}; return lkl_syscall(number,args);
+}
+std::string ProcPath(std::int64_t fd,std::array<std::uint64_t,4>* details=nullptr) {
+    char path[4096]{};std::array<std::uint64_t,4> info{};
+    if(MappingCall(-0x4d4f4354LL,fd,reinterpret_cast<std::int64_t>(path),sizeof path,reinterpret_cast<std::int64_t>(info.data())))return {};
+    if(details)*details=info;return path;
 }
 class LklMappedFile final : public UserMappedFile {
     std::int64_t fd_;
 public:
-    explicit LklMappedFile(std::int64_t fd):fd_(fd) {}
+    explicit LklMappedFile(std::int64_t fd):fd_(fd) {Statx stat{};const char empty[]="";if(!MappingCall(291,fd_,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&stat))){inode=stat.inode;device=DeviceNumber(stat.filesystemMajor,stat.filesystemMinor);}}
     ~LklMappedFile() override { MappingCall(57,fd_); }
+    std::string ProcPath() override {return kernel::ProcPath(fd_);}
     std::int64_t Size(std::uint64_t& size) override {
         Statx data{}; const char empty[]="";
         const auto error=MappingCall(291,fd_,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&data));
@@ -39,6 +52,81 @@ public:
     std::int64_t Write(std::uint64_t offset,const void* data,std::size_t bytes) override { return MappingCall(68,fd_,reinterpret_cast<std::int64_t>(data),bytes,offset); }
     std::int64_t Flush() override { return MappingCall(82,fd_); }
 };
+}
+std::shared_ptr<UserMappedFile> KernelSyscalls::PinProcFile(const std::string& path) {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    if(path.empty() || path[0]!='/')return nullptr;
+    const auto fd=Call(56,-100,reinterpret_cast<std::int64_t>(path.c_str()),0x80000);if(fd<0)return nullptr;
+    std::shared_ptr<LklMappedFile> file;try{file=std::make_shared<LklMappedFile>(fd);}catch(...){Call(57,fd);throw;}Statx stat{};const char empty[]="";
+    if(!Call(291,fd,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&stat))){file->inode=stat.inode;file->device=DeviceNumber(stat.filesystemMajor,stat.filesystemMinor);}return file;
+}
+std::shared_ptr<const NativeProcFiles> KernelSyscalls::ProcFiles(bool refresh) {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    if(!refresh)return procFiles_;
+    auto view=std::make_shared<NativeProcFiles>();view->cwd=kernel::ProcPath(fs_->directory);
+    for(unsigned slot=0;slot<64;++slot){const auto fd=files_->descriptors[slot];if(fd==-1)continue;
+        NativeProcFd item;item.number=slot;const auto identity=files_->identities[slot];std::array<std::uint64_t,4> info{};
+        if(fd>=0){item.target=kernel::ProcPath(fd,&info);item.flags=info[0]&~0x80000ULL;item.position=info[1];item.inode=info[2];}
+        else {item.target=fd==-2?"/dev/fb0":fd==-3?"/dev/input/event0":fd==-4?"anon_inode:[moco-console-in]":"anon_inode:[moco-console-out]";item.flags=fd==-2||fd==-5?1:fd==-3?0x800:input_->consoleReadNonblocking?0x800:0;}
+        if(identity){
+            if(identity->ipcNamespace)item.target="ipc:["+std::to_string(identity->ipcNamespace->id)+"]";
+            if(identity->signal){item.target="anon_inode:[signalfd]";item.flags&=~3ULL;}
+            if(identity->network){item.target="anon_inode:[moco-network]";item.flags=2|(identity->network->nonblocking?0x800:0);}
+            else if(identity->drm){item.target="/dev/dri/card0";item.flags=2|(identity->drm->nonblocking?0x800:0);}
+            else if(identity->alsa){item.target=identity->alsa->IsControl()?"/dev/snd/controlC0":"/dev/snd/pcmC0D0p";item.flags=2|(identity->alsa->nonblocking?0x800:0);}
+            else if(identity->audio){item.target="/dev/dsp";item.flags=1|(identity->audio->nonblocking?0x800:0);}
+        }
+        if(identity&&(identity->drm||identity->alsa||identity->audio))item.inode=0;
+        if(files_->closeOnExec[slot])item.flags|=0x80000;if(files_->offsets[slot])item.position=*files_->offsets[slot];view->files.push_back(std::move(item));
+    }
+    procFiles_=view;return view;
+}
+std::uint32_t KernelSyscalls::ProcRequest(const X64SyscallFrame& f,UserAddressSpace& memory,std::string* resolved) {
+    std::uint64_t address=0;std::int64_t dir=-100;
+    switch(f.rax){case 2:case 4:case 6:case 80:case 89:address=f.rdi;break;case 257:case 262:case 267:case 332:address=f.rsi;dir=static_cast<std::int32_t>(f.rdi);break;
+    case 0:case 5:case 17:case 19:case 78:case 217:{const auto slot=static_cast<std::int32_t>(f.rdi);return slot>=0&&slot<64&&files_->identities[slot]?files_->identities[slot]->procPid:0;}default:return 0;}
+    std::string path;for(unsigned i=0;i<4096;++i){char c=0;if(address>UINT64_MAX-i||!memory.CopyIn(&c,address+i,1))return 0;if(!c)break;path+=c;}
+    if(path.empty()){if(dir>=0&&dir<64&&files_->identities[dir])return files_->identities[dir]->procPid;return 0;}
+    if(path[0]!='/'){std::int64_t anchor=fs_->directory;if(dir!=-100){if(dir<0||dir>=64)return 0;anchor=files_->descriptors[dir];if(anchor<0)return 0;}const auto base=kernel::ProcPath(anchor);if(base.empty())return 0;path=base+(base=="/"?"":"/")+path;}
+    if(resolved)*resolved=path;
+    if(path.compare(0,6,"/proc/"))return 0;
+    const auto at=path.find('/',6);if(at==std::string::npos)return 0;const auto name=path.substr(6,at-6);const auto leaf=path.substr(at+1);
+    if(leaf!="fd"&&leaf!="fdinfo"&&leaf!="cwd"&&leaf!="root"&&leaf!="maps"&&leaf.find("/fd")==std::string::npos&&leaf.find("/maps")==std::string::npos&&leaf.find("/cwd")==std::string::npos&&leaf.find("/root")==std::string::npos&&leaf.compare(0,3,"fd/")&&leaf.compare(0,7,"fdinfo/"))return 0;
+    if(name=="self")return process_.ProcessId();if(name=="thread-self")return process_.pid;
+    std::uint64_t pid=0;for(auto c:name){if(c<'0'||c>'9'||pid>214748364)return 0;pid=pid*10+c-'0';}return static_cast<std::uint32_t>(pid);
+}
+bool KernelSyscalls::ProcMagic(const X64SyscallFrame& frame,UserAddressSpace& memory,std::int64_t& result){
+    if(frame.rax!=2&&frame.rax!=257&&frame.rax!=4&&frame.rax!=262&&frame.rax!=80)return false;
+    if(frame.rax==262&&(frame.r10&0x100))return false;
+    std::string path;ProcRequest(frame,memory,&path);if(path.compare(0,6,"/proc/"))return false;
+    std::vector<std::string> parts;std::size_t start=1;while(start<path.size()){const auto end=path.find('/',start);parts.push_back(path.substr(start,end==std::string::npos?end:end-start));if(end==std::string::npos)break;start=end+1;}
+    if(parts.size()<3)return false;
+    auto number=[](const std::string& text,std::uint32_t& value){value=0;if(text.empty())return false;for(auto c:text){if(c<'0'||c>'9'||value>214748364)return false;value=value*10+c-'0';}return value<=INT32_MAX;};
+    std::uint32_t pid=0;if(parts[1]=="self")pid=process_.ProcessId();else if(parts[1]=="thread-self")pid=process_.pid;else if(!number(parts[1],pid))return false;
+    std::size_t leaf=2;std::uint32_t group=0;
+    if(parts[2]=="task"){if(parts.size()<5||!number(parts[3],group))return false;std::swap(pid,group);leaf=4;}
+    const bool descriptor=parts[leaf]=="fd",cwd=parts[leaf]=="cwd",root=parts[leaf]=="root";
+    if((!descriptor&&!cwd&&!root)||parts.size()!=leaf+(descriptor?2:1))return false;
+    KernelSyscalls* target=nullptr;for(auto backend:nativeBackends)if(backend->process_.pid==pid&&(!group||backend->process_.ProcessId()==group)){target=backend;break;}
+    if(!target){result=-2;return true;}
+    std::uint32_t slot=0;if(descriptor&&(!number(parts[leaf+1],slot)||slot>=64||target->files_->descriptors[slot]==-1)){result=-2;return true;}
+    auto actual=root?Call(56,-100,reinterpret_cast<std::int64_t>("/"),0x290000):cwd?target->fs_->directory:target->files_->descriptors[slot];
+    struct Anchor {std::int64_t fd;bool close;~Anchor(){if(close&&fd>=0)MappingCall(57,fd);}} anchor{actual,root};
+    if(frame.rax==4||frame.rax==262){const auto output=frame.rax==4?frame.rsi:frame.rdx;
+        if(descriptor){X64SyscallFrame f;f.rax=5;f.rdi=slot;f.rsi=output;const auto caller=devices_?devices_->proc->caller.load():0;target->Invoke(f,memory,result);if(devices_)devices_->proc->caller.store(caller);}
+        else {Statx value{};const char empty[]="";result=Call(291,actual,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&value));if(!result){const auto stat=LegacyStat(value);result=memory.CopyOut(output,&stat,sizeof stat)?0:-14;}}
+        return true;
+    }
+    if(frame.rax==80){if(actual<0){result=-20;return true;}const auto copy=Call(23,actual);if(copy<0){result=copy;return true;}result=Call(50,copy);if(result){Call(57,copy);return true;}if(fs_->directory>=0)Call(57,fs_->directory);fs_->directory=copy;return true;}
+    const auto flags=frame.rax==2?frame.rsi:frame.rdx;if(flags&0x20000)return false;
+    if(actual<0||(descriptor&&target->files_->identities[slot]&&(target->files_->identities[slot]->HostIo()||target->files_->identities[slot]->signal))){result=-6;return true;}
+    if(flags>UINT32_MAX){result=-22;return true;}
+    if(flags&0x10000){Statx stat{};const char empty[]="";result=Call(291,actual,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&stat));if(result)return true;if((stat.mode&0170000)!=0040000){result=-20;return true;}}
+    auto identity=descriptor&&target->files_->identities[slot]&&target->files_->identities[slot]->memfd?target->files_->identities[slot]:std::make_shared<DescriptorIdentity>();
+    unsigned destination=0;while(destination<64&&files_->descriptors[destination]!=-1)++destination;if(destination==64){result=-24;return true;}
+    result=Call(-0x4d4f4354LL,actual,0,0,0,static_cast<std::int64_t>(flags+1));if(result<0)return true;
+    files_->descriptors[destination]=result;files_->closeOnExec[destination]=(flags&0x80000)!=0;files_->offsets[destination].reset();files_->epolls[destination].reset();
+    files_->identities[destination]=std::move(identity);result=destination;return true;
 }
 KernelSyscalls::FsContext::~FsContext() {
     if (directory>=0) { std::int64_t args[]={directory,0,0,0,0,0}; lkl_syscall(57,args); }
@@ -117,7 +205,23 @@ void KernelSyscalls::CleanEpoll() {
         ++state;
     }
 }
+void KernelSyscalls::PumpTerminalSignals(){
+    unsigned pty=0,signal=0;
+    while(TakeKernelTtySignal(pty,signal)){
+        const auto found=nativeTerminals.find(DeviceNumber(136+pty/256,pty%256));
+        const auto tty=found==nativeTerminals.end()?nullptr:found->second.lock();
+        if(!tty || !tty->session || !tty->foreground)continue;
+        std::array<std::uint32_t,64> sent{};std::size_t count=0;
+        for(auto backend:nativeBackends){auto& process=backend->process_;
+            if(process.sessionId!=tty->session || process.groupId!=tty->foreground || std::find(sent.begin(),sent.begin()+count,process.ProcessId())!=sent.begin()+count)continue;
+            if(signal==18 || process.Actions()[signal-1].handler!=1)process.QueueSignal(signal,0,0,128,true);
+            sent[count++]=process.ProcessId();
+        }
+    }
+}
 KernelSyscalls::KernelSyscalls(UserDevices* devices) : devices_(devices) {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    if(!backendCount)ResetKernelTtySignals();
     files_->descriptors.fill(-1);
     files_->descriptors[0] = -4; // console input open description
     files_->descriptors[1] = files_->descriptors[2] = -5; // console output open description
@@ -127,18 +231,37 @@ KernelSyscalls::KernelSyscalls(UserDevices* devices) : devices_(devices) {
     const auto mask=ContextCall(166,0);
     if (mask>=0) { fs_->mask=static_cast<std::uint32_t>(mask); ContextCall(166,mask); }
     const auto uid=ContextCall(174);if(uid>=0)process_.uid=static_cast<std::uint32_t>(uid);
+    ipcSpace_=IpcNamespace::Root();ipcUndo_->space=ipcSpace_;
+    ipcVm_->pid=ipcUndo_->pid=process_.ProcessId();
+    nativeBackends.push_back(this);
     ++backendCount;
 }
 KernelSyscalls::~KernelSyscalls() {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    nativeBackends.erase(std::remove(nativeBackends.begin(),nativeBackends.end(),this),nativeBackends.end());
+    if(process_.sessionLeader && process_.controllingTerminal && process_.controllingTerminal->session==process_.ProcessId())process_.controllingTerminal->session=process_.controllingTerminal->foreground=0;
     if(devices_) devices_->lifecycle.Unregister(process_.pid);
     ReleaseIoPin();
+    for(const auto& identity:files_->identities)if(identity&&identity->mqueue){bool peer=false;for(auto b:nativeBackends)if(b->process_.ProcessId()==process_.ProcessId())peer=true;if(!peer)CloseMqueue(identity->mqueue);}
+    ipcVm_.reset();ipcUndo_.reset();
     fs_.reset();
     files_.reset();
-    if (!--backendCount) Transfers().clear(); else CleanTransfers();
+    if (!--backendCount) {Transfers().clear();} else CleanTransfers();
     CleanEpoll();
+}
+void KernelSyscalls::AdoptExec(UserSyscallBackend& source) noexcept {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    auto& caller=static_cast<KernelSyscalls&>(source);
+    CancelIo();caller.CancelIo();
+    using std::swap;swap(files_,caller.files_);swap(fs_,caller.fs_);swap(process_,caller.process_);
+    swap(input_,caller.input_);swap(ipcSpace_,caller.ipcSpace_);swap(ipcVm_,caller.ipcVm_);swap(ipcUndo_,caller.ipcUndo_);
+    swap(pending_,caller.pending_);procFiles_.reset();caller.procFiles_.reset();calls_+=caller.calls_;caller.calls_=0;
+    // The replaced leader no longer owns the controlling terminal lifetime.
+    caller.process_.sessionLeader=false;
 }
 std::int64_t KernelSyscalls::CommitExec()
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
     // Linux exec separates a CLONE_FILES table before applying FD_CLOEXEC.
     // Duplicate transactionally: any allocation/dup failure preserves sharing.
     if (files_.use_count()>1) {
@@ -148,7 +271,9 @@ std::int64_t KernelSyscalls::CommitExec()
             files_=std::move(copy);
         } catch (const std::bad_alloc&) { return -12; }
     }
+    ipcVm_=std::make_shared<IpcVm>();ipcVm_->pid=process_.ProcessId();
     for (std::size_t slot=0;slot<files_->descriptors.size();++slot) if (files_->closeOnExec[slot]) {
+        if(files_->identities[slot])CloseMqueue(files_->identities[slot]->mqueue);
         if (files_->descriptors[slot]>=0) Call(57,files_->descriptors[slot]);
         files_->descriptors[slot]=-1; files_->closeOnExec[slot]=false; files_->offsets[slot].reset();
         files_->identities[slot].reset(); files_->epolls[slot].reset();
@@ -161,20 +286,52 @@ void KernelSyscalls::WaitForIo(std::int32_t slot, std::int16_t events)
     ioTimer_=false;
     ioDeadline_=UINT64_MAX; ioPending_=true;
 }
+std::int64_t KernelSyscalls::CheckTtyAccess(std::int64_t fd,std::int32_t slot,bool reading,bool force){
+    const auto tty=process_.controllingTerminal;
+    if(!cooperative_ || !tty || tty->session!=process_.sessionId || !tty->foreground || tty->foreground==process_.groupId)return 0;
+    Statx info{};const char empty[]="";
+    if(Call(291,fd,reinterpret_cast<std::int64_t>(empty),0x1000,0x7ff,reinterpret_cast<std::int64_t>(&info)) || DeviceNumber(info.deviceMajor,info.deviceMinor)!=tty->device)return 0;
+    std::array<unsigned char,36> termios{};const auto status=Call(29,fd,0x5401,reinterpret_cast<std::int64_t>(termios.data()));if(status)return status;
+    std::uint32_t local=0;std::memcpy(&local,termios.data()+12,4);if(!reading && !force && !(local&0x100))return 0;
+    const unsigned signal=reading?21:22;
+    if(process_.Actions()[signal-1].handler==1 || (process_.mask&NativeProcessState::Bit(signal)))return reading?-5:0;
+    bool parentInSession=false;
+    for(auto child:nativeBackends)if(child->process_.groupId==process_.groupId && child->process_.sessionId==process_.sessionId)
+        for(auto parent:nativeBackends)if(parent->process_.ProcessId()==child->process_.parentPid && parent->process_.sessionId==process_.sessionId && parent->process_.groupId!=process_.groupId)parentInSession=true;
+    if(!parentInSession)return -5;
+    for(auto peer:nativeBackends)if(peer->process_.sessionId==process_.sessionId && peer->process_.groupId==process_.groupId)peer->process_.QueueSignal(signal,0,0,128,true);
+    const auto error=PinIo(slot,fd);if(error)return error;WaitForIo(slot,reading?1:4);return -11;
+}
 std::int64_t KernelSyscalls::IoCall(std::int64_t number, std::int64_t fd,
     std::int64_t buffer, std::int64_t count, std::int32_t slot, std::int16_t events,
     std::int64_t d, std::int64_t e, std::int64_t f)
 {
+    if(number==63 || number==64 || number==65 || number==66){const auto access=CheckTtyAccess(fd,slot,number==63 || number==65,false);if(access)return access;}
     if (!cooperative_) return Call(number,fd,buffer,count,d,e,f);
     const auto flags=ContextCall(25,fd,3);
     if (flags<0) return flags;
     const bool changed=(flags&0x800)==0;
     if (changed) { const auto error=ContextCall(25,fd,4,flags|0x800); if (error) return error; }
+    if(networkWait_ && Monotonic100ns()>=ioDeadline_) {
+        if(changed){const auto error=ContextCall(25,fd,4,flags);if(error)return error;}
+        return -11;
+    }
     const auto result=Call(number,fd,buffer,count,d,e,f);
+    PumpTerminalSignals();
     if (changed) { const auto error=ContextCall(25,fd,4,flags); if (error) return error; }
     if (changed && result==-11) {
         const auto error=PinIo(slot,fd); if (error) return error;
-        WaitForIo(slot,events);
+        auto deadline=networkWait_?ioDeadline_:UINT64_MAX;
+        if(!networkWait_ && (number==63 || number==65 || number==207 || number==212)) {
+            std::array<std::int64_t,2> timeout{};std::uint32_t length=sizeof timeout;
+            if(!Call(209,fd,1,20,reinterpret_cast<std::int64_t>(timeout.data()),reinterpret_cast<std::int64_t>(&length)) && (timeout[0] || timeout[1])) {
+                const auto now=Monotonic100ns(),fraction=static_cast<std::uint64_t>(timeout[1])*10;
+                const auto seconds=static_cast<std::uint64_t>(timeout[0]);
+                const auto ticks=seconds>(UINT64_MAX-fraction)/10000000?UINT64_MAX:seconds*10000000+fraction;
+                deadline=ticks>UINT64_MAX-now?UINT64_MAX:now+ticks;
+            }
+        }
+        WaitForIo(slot,events);if(deadline!=UINT64_MAX){networkWait_=true;ioDeadline_=deadline;}
     }
     return result;
 }
@@ -187,14 +344,138 @@ std::int64_t KernelSyscalls::PinIo(std::int32_t slot,std::int64_t fd) {
     pinnedFd_=duplicate; pinnedSlot_=slot; pinnedSyscall_=activeSyscall_;
     pinnedIdentity_=files_->identities[slot]; pinnedEpoll_=files_->epolls[slot]; return 0;
 }
+// MSG_WAITALL is a task wait, never a blocking call on the shared LKL host.
+// Ancillary/record boundaries complete immediately so no received fd lives in
+// a suspended translation buffer. Datagram and nonblocking paths stay atomic.
+bool KernelSyscalls::ReceiveAll(std::int32_t slot,std::int64_t fd,unsigned flags,unsigned char* output,std::size_t capacity,
+    const ReceiveShape& shape,ReceiveMeta& meta,
+    const std::function<std::int64_t(unsigned char*,std::size_t,unsigned,ReceiveMeta&)>& probe,std::int64_t& result) {
+    if(!(flags&0x100) || (flags&(1u|0x2000u)) || !cooperative_)return false;
+    const auto identity=pinnedFd_>=0?pinnedIdentity_:files_->identities[slot];
+    const auto host=identity?identity->network:nullptr;
+    const auto fileFlags=host?(host->nonblocking?0x800:0):ContextCall(25,fd,3);
+    if((flags&0x40) || fileFlags<0 || (fileFlags&0x800)) {
+        if(!receiveAll_ || !receiveAll_->used)return false;
+        if(receiveAll_->used>capacity){result=-22;return true;}
+        std::memcpy(output,receiveAll_->bytes.data(),receiveAll_->used);meta=receiveAll_->meta;result=receiveAll_->used;return true;
+    }
+    if(!receiveAll_) {
+        int type=host?host->type:0;std::uint32_t length=4;
+        if(!host && Call(209,fd,1,3,reinterpret_cast<std::int64_t>(&type),reinterpret_cast<std::int64_t>(&length)))return false;
+        if(type!=1)return false;
+        if(!capacity){result=0;return true;}
+        auto state=std::make_unique<ReceiveState>();state->shape=shape;state->bytes.resize(capacity);state->peek=(flags&2)!=0;state->discard=(flags&0x20)!=0;
+        std::uint64_t timeout=host?host->receiveTimeout:0;
+        if(!host) {
+            std::array<std::int64_t,2> value{};length=sizeof value;
+            if(!Call(209,fd,1,20,reinterpret_cast<std::int64_t>(value.data()),reinterpret_cast<std::int64_t>(&length)) && value[0]>=0 && value[1]>=0)
+            {
+                const auto fraction=static_cast<std::uint64_t>(value[1])*10,seconds=static_cast<std::uint64_t>(value[0]);
+                timeout=seconds>(UINT64_MAX-fraction)/10000000?UINT64_MAX:seconds*10000000+fraction;
+            }
+        }
+        const auto now=Monotonic100ns();if(timeout)state->deadline=timeout>UINT64_MAX-now?UINT64_MAX:now+timeout;
+        const auto error=PinIo(slot,fd);if(error){result=error;return true;}receiveAll_=std::move(state);
+    }
+    auto& state=*receiveAll_;
+    if(capacity!=state.bytes.size()){result=-22;return true;}
+    auto finish=[&](std::int64_t error){meta=state.meta;if(state.used)std::memcpy(output,state.bytes.data(),state.used);result=state.used?static_cast<std::int64_t>(state.used):error;return true;};
+    if(!state.peek && Monotonic100ns()>=state.deadline)return finish(-11);
+    ReceiveMeta next=state.meta;
+    const auto offset=state.peek?0:state.used;
+    const auto got=probe(state.bytes.data()+offset,state.bytes.size()-offset,(flags&~0x100u)|0x40u,next);
+    if(got>=0) {
+        if(static_cast<std::uint64_t>(got)>state.bytes.size()-offset)return finish(-5);
+        state.used=offset+static_cast<std::size_t>(got);state.meta=next;
+    }
+    if(state.peek && got==-11)state.used=0;
+    if(got==0 || Monotonic100ns()>=state.deadline || (got<0 && got!=-11) || state.used==state.bytes.size() || (got>=0 && next.boundary))return finish(got);
+    if(state.peek && state.used) {
+        struct PollFd {std::int32_t fd;std::int16_t events,revents;} poll{static_cast<std::int32_t>(fd),0x2000,0};
+        bool closed=false;
+        if(host)closed=(host->Poll(0x2000)&0x2038)!=0;
+        else {std::array<std::int64_t,2> zero{};ContextCall(73,reinterpret_cast<std::int64_t>(&poll),1,reinterpret_cast<std::int64_t>(zero.data()));closed=(poll.revents&0x2038)!=0;}
+        if(closed)return finish(state.used);
+    }
+    WaitForIo(slot,1);ioDeadline_=state.deadline;result=-11;return true;
+}
+std::int64_t KernelSyscalls::CompleteReceive(UserAddressSpace& memory) {
+    const auto& state=*receiveAll_;std::size_t offset=0;
+    if(!state.discard)for(const auto& target:state.shape.targets){const auto n=(std::min)(static_cast<std::size_t>(target.length),state.used-offset);if(n && !memory.CopyOut(target.address,state.bytes.data()+offset,n))return offset?static_cast<std::int64_t>(offset):-14;offset+=n;if(offset==state.used)break;}
+    const auto& shape=state.shape;const auto& meta=state.meta;
+    const auto n=(std::min)(shape.nameCapacity,meta.nameLength);
+    if(shape.name && n && !memory.CopyOut(shape.name,meta.name.data(),n))return -14;
+    if(shape.lengthPointer && !memory.CopyOut(shape.lengthPointer,&meta.nameLength,4))return -14;
+    if(shape.headerAddress){auto header=shape.header;header.nameLength=shape.name?meta.nameLength:0;header.flags=meta.flags;header.controlLength=0;if(!memory.CopyOut(shape.headerAddress,&header,sizeof header))return -14;}
+    return static_cast<std::int64_t>(state.discard?state.used:offset);
+}
+// N_TTY owns canonical editing and packet framing. Only noncanonical blocking
+// reads need frontend state: a blocking LKL call would stall every native task.
+std::int64_t KernelSyscalls::CompleteTerminalRead(UserAddressSpace& memory) {
+    std::size_t offset=0;
+    for(const auto& target:ttyRead_->targets) {
+        const auto size=(std::min)(static_cast<std::size_t>(target.length),ttyRead_->used-offset);
+        if(size && !memory.CopyOut(target.address,ttyRead_->bytes.data()+offset,size))return offset?static_cast<std::int64_t>(offset):-14;
+        offset+=size;if(offset==ttyRead_->used)break;
+    }
+    return static_cast<std::int64_t>(offset);
+}
+bool KernelSyscalls::TerminalRead(std::int64_t fd,std::int32_t slot,const std::vector<ReadTarget>& targets,UserAddressSpace& memory,std::int64_t& result) {
+    if(!cooperative_)return false;
+    std::array<unsigned char,36> mode{};
+    const auto status=ContextCall(29,fd,0x5401,reinterpret_cast<std::int64_t>(mode.data()));
+    std::uint32_t local=0;std::memcpy(&local,mode.data()+12,4);
+    int packet=0;ContextCall(29,fd,0x80045438,reinterpret_cast<std::int64_t>(&packet));
+    const auto flags=ContextCall(25,fd,3);
+    if(status || (local&2) || packet || flags<0 || (flags&0x800)) {
+        if(ttyRead_ && ttyRead_->used){result=CompleteTerminalRead(memory);return true;}
+        ttyRead_.reset();return false;
+    }
+    const auto access=CheckTtyAccess(fd,slot,true,false);if(access){result=access;return true;}
+    if(!ttyRead_) {
+        auto state=std::make_unique<TtyReadState>();state->targets=targets;
+        std::size_t capacity=0;for(const auto& target:targets)capacity+=static_cast<std::size_t>(target.length);
+        if(!capacity){result=0;return true;}
+        state->bytes.resize(capacity);
+        // Import and validate the output shape once, like the kernel's iov_iter.
+        for(const auto& target:targets)if(target.length && (!memory.CopyIn(state->bytes.data(),target.address,static_cast<std::size_t>(target.length)) ||
+            !memory.CopyOut(target.address,state->bytes.data(),static_cast<std::size_t>(target.length)))){result=-14;return true;}
+        const auto error=PinIo(slot,fd);if(error){result=error;return true;}ttyRead_=std::move(state);
+        ttyRead_->mode[22]=static_cast<unsigned char>(~mode[22]); // initialize timer below
+    }
+    auto& state=*ttyRead_;
+    if(state.mode[22]!=mode[22] || state.mode[23]!=mode[23]) {
+        state.minimum=(std::min)(static_cast<std::size_t>(mode[23]),state.bytes.size());
+        state.interval=static_cast<std::uint64_t>(mode[22])*1000000; // deciseconds -> 100 ns
+        state.deadline=state.interval && (!state.minimum || state.used)?Monotonic100ns()+state.interval:UINT64_MAX;
+    }
+    state.mode=mode;
+    if(state.used && state.used>=state.minimum){result=CompleteTerminalRead(memory);return true;}
+    const auto changed=ContextCall(25,fd,4,flags|0x800);if(changed){result=state.used?CompleteTerminalRead(memory):changed;return true;}
+    const auto got=Call(63,fd,reinterpret_cast<std::int64_t>(state.bytes.data()+state.used),state.bytes.size()-state.used);
+    const auto restored=ContextCall(25,fd,4,flags);PumpTerminalSignals();
+    if(got>0) {
+        state.used+=static_cast<std::size_t>(got);
+        if(state.interval && state.minimum)state.deadline=Monotonic100ns()+state.interval;
+    }
+    if(restored || (got<=0 && got!=-11) || (state.used>=state.minimum && (state.used || !state.interval)) || Monotonic100ns()>=state.deadline) {
+        result=state.used?CompleteTerminalRead(memory):restored?restored:got==-11?0:got;return true;
+    }
+    WaitForIo(slot,1);ioDeadline_=state.deadline;result=-11;return true;
+}
 void KernelSyscalls::ReleaseIoPin() {
     if (pinnedFd_>=0) ContextCall(57,pinnedFd_);
-    pinnedFd_=-1; pinnedSlot_=-1; pinnedSyscall_=0; pinnedIdentity_.reset(); pinnedEpoll_.reset();networkWait_=false;
+    pinnedFd_=-1; pinnedSlot_=-1; pinnedSyscall_=0; pinnedIdentity_.reset(); pinnedEpoll_.reset();networkWait_=false;ttyRead_.reset();receiveAll_.reset();
 }
 std::int64_t KernelSyscalls::InterruptIo(const X64SyscallFrame& frame,UserAddressSpace& memory,bool& restartable)
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
     const auto n=frame.rax;
+    if(receiveAll_ && receiveAll_->used){restartable=false;const auto result=CompleteReceive(memory);CancelIo();return result;}
+    if(receiveAll_ && receiveAll_->deadline!=UINT64_MAX){restartable=false;CancelIo();return -4;}
+    if(ttyRead_ && ttyRead_->used){restartable=false;const auto result=CompleteTerminalRead(memory);CancelIo();return result;}
     restartable=!ioTimer_ && !ioPoll_ && (n==0 || n==1 || n==19 || n==20 || (n>=42 && n<=47) || n==288 || (n==16 && frame.rsi==0x40184150 && pinnedIdentity_ && pinnedIdentity_->alsa));
+    if(n==242||n==243)restartable=true;
     if(networkWait_ && ioDeadline_!=UINT64_MAX)restartable=false;
     std::uint64_t output=0;
     if (ioTimer_ && timerClock_<0) output=n==35 ? frame.rsi : (n==230 ? frame.r10 : 0);
@@ -209,6 +490,7 @@ std::int64_t KernelSyscalls::InterruptIo(const X64SyscallFrame& frame,UserAddres
 }
 std::int64_t KernelSyscalls::ReadClock(std::int32_t clock,std::int64_t& seconds,std::int64_t& nanoseconds)
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
     std::array<std::int64_t,2> value{};
     const auto error=ContextCall(113,clock,reinterpret_cast<std::int64_t>(value.data()));
     if (!error) { seconds=value[0]; nanoseconds=value[1]; }
@@ -224,11 +506,16 @@ bool KernelSyscalls::TimerReady()
 }
 bool KernelSyscalls::IoReady()
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
     if(SyncSignalFiles())return true;
     CleanTransfers();
     CleanEpoll();
     if (!ioPending_) return true;
+    if(ipcWaiting_)return Ipc().epoch!=ipcEpoch_||Monotonic100ns()>=ipcDeadline_;
+    if(ipcMqWaiting_){std::int64_t sec=0,ns=0;if(ReadClock(0,sec,ns)||sec>ipcMqTarget_[0]||(sec==ipcMqTarget_[0]&&ns>=ipcMqTarget_[1]))return true;}
     if (ioTimer_) return TimerReady();
+    if(receiveAll_ && Monotonic100ns()>=receiveAll_->deadline)return true;
+    if(ttyRead_ && Monotonic100ns()>=ttyRead_->deadline)return true;
     if(networkWait_ && Monotonic100ns()>=ioDeadline_)return true;
     if (ioPoll_ && Monotonic100ns()>=ioDeadline_) return true;
     struct PollFd { std::int32_t fd; std::int16_t events,revents; };
@@ -241,6 +528,15 @@ bool KernelSyscalls::IoReady()
         if (slot>=static_cast<std::int32_t>(files_->descriptors.size()) || IoDescriptor(slot)==-1) return true;
         const auto fd=IoDescriptor(slot);
         const auto identity=pinnedFd_>=0 && pinnedSlot_==slot?pinnedIdentity_:files_->identities[slot];
+        if(receiveAll_ && receiveAll_->peek && receiveAll_->used && fd==pinnedFd_) {
+            std::uint32_t available=0;
+            if(identity && identity->network) {
+                if(identity->network->nonblocking || identity->network->Available(available) || available>receiveAll_->used || identity->network->Poll(0x2000))return true;
+                continue;
+            }
+            if(ContextCall(29,fd,0x541b,reinterpret_cast<std::int64_t>(&available)) || available>receiveAll_->used || (ContextCall(25,fd,3)&0x800))return true;
+            kernel[i].events=0x2000;kernel[i].fd=static_cast<std::int32_t>(fd);any=true;continue;
+        }
         if(identity && identity->HostIo()) {
             if((identity->audio || identity->alsa) && interests_[i].events==0x2000) {if(identity->alsa?identity->alsa->Drained():identity->audio->Drained())return true;continue;}
             if((!ioPoll_ && (identity->alsa?identity->alsa->nonblocking:identity->network?identity->network->nonblocking:identity->audio->nonblocking)) || identity->PollHost(static_cast<std::uint16_t>(interests_[i].events)))return true;continue;
@@ -249,6 +545,12 @@ bool KernelSyscalls::IoReady()
         if(epoll && HostEvents(*epoll,nullptr,0,false))return true;
         if (fd>=0) {
             if (!ioPoll_ && (ContextCall(25,fd,3)&0x800)) return true;
+            if(ttyRead_ && fd==pinnedFd_) {
+                int available=0;std::array<unsigned char,36> mode{};
+                if(ContextCall(29,fd,0x541b,reinterpret_cast<std::int64_t>(&available)) || available>0)return true;
+                if(ContextCall(29,fd,0x5401,reinterpret_cast<std::int64_t>(mode.data())) || mode[22]!=ttyRead_->mode[22] || mode[23]!=ttyRead_->mode[23] || ((mode[12]^ttyRead_->mode[12])&2))return true;
+                kernel[i].events=0; // partial queues below VMIN are handled above; still observe HUP/ERR
+            }
             kernel[i].fd=static_cast<std::int32_t>(fd); any=true; continue;
         }
         std::uint16_t available=0;
@@ -275,9 +577,10 @@ std::int64_t KernelSyscalls::ContextCall(std::int64_t number, std::int64_t a, st
 }
 std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, std::int64_t& error, std::uint64_t flags)
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
     error = -22;
     if (!pid || pid > 0x7fffffffu || pid == process_.pid || pending_) return nullptr;
-    if (flags&~0x10600ULL) { error=-95; return nullptr; }
+    if (flags&~0x8050600ULL) { error=-95; return nullptr; }
     if (fs_->directory < 0) { error = fs_->directory; return nullptr; }
     try {
         auto child = std::make_unique<KernelSyscalls>(devices_);
@@ -295,7 +598,7 @@ std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, 
             child->files_=std::move(copy);
         }
         child->process_ = process_;
-        child->process_.parentPid = process_.pid;
+        child->process_.parentPid = process_.ProcessId();
         child->process_.pid = pid;
         child->process_.sessionLeader=false; child->process_.execed=false;
         child->process_.pending = child->process_.clearTid = 0;
@@ -309,9 +612,12 @@ std::unique_ptr<KernelSyscalls> KernelSyscalls::CloneForFork(std::uint32_t pid, 
             child->process_.tgid=process_.ProcessId();
             child->process_.parentPid=process_.parentPid;
         } else {
+            child->process_.job=std::make_shared<NativeProcessState::Job>();
             child->process_.membarrierRegistered=std::make_shared<bool>(false);
             child->process_.actions=process_.Actions(); child->process_.sharedActions.reset(); child->process_.groupPending.reset(); child->process_.groupSignalInfo.reset(); child->process_.tgid=0;
         }
+        child->process_.ResetSignals((flags&0x10000)!=0);
+        error=CloneIpc(*child,flags);if(error)return nullptr;
         error = 0; return child;
     } catch (const std::bad_alloc&) { error = -12; return nullptr; }
 }
@@ -376,7 +682,6 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
     if (slot<0 || slot>=64 || IoDescriptor(slot)==-1) return -9;
     if (IoDescriptor(slot)<0) return -88;
     const auto flags=static_cast<std::uint32_t>(frame.rdx);
-    if (receive && (flags&0x100)) return -95; // MSG_WAITALL
     Header guest{};
     if (!memory.CopyIn(&guest,frame.rsi,sizeof(guest))) return -14;
     if (receive && !memory.CopyOut(frame.rsi,&guest,sizeof(guest))) return -14;
@@ -433,7 +738,19 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
     if (receive) kernel.controlLength=(std::min)(guest.controlLength,freeCount ? std::uint64_t(16+4*freeCount) : 0);
     kernel.flags=0;
     const auto fd=IoDescriptor(slot), address=reinterpret_cast<std::int64_t>(&kernel);
-    auto result=(flags&0x40) ? Call(receive ? 212 : 211,fd,address,flags) : IoCall(receive ? 212 : 211,fd,address,flags,slot,receive ? 1 : 4);
+    std::int64_t result=0;ReceiveMeta meta;ReceiveShape shape;
+    for(const auto& v:vectors)shape.targets.push_back({v.address,v.length});
+    shape.headerAddress=frame.rsi;std::memcpy(&shape.header,&guest,sizeof guest);shape.name=guest.name;shape.nameCapacity=guest.nameLength;
+    auto probe=[&](unsigned char* data,std::size_t size,unsigned probeFlags,ReceiveMeta& out){
+        Vector flat{reinterpret_cast<std::uint64_t>(data),size};kernel.vectors=reinterpret_cast<std::uint64_t>(&flat);kernel.count=1;
+        kernel.nameLength=guest.nameLength;kernel.controlLength=(std::min)(guest.controlLength,freeCount?std::uint64_t(16+4*freeCount):0);kernel.flags=0;
+        const auto n=Call(212,fd,address,probeFlags);
+        if(n>=0){out.nameLength=kernel.nameLength;out.name=name;out.flags=kernel.flags;out.boundary=kernel.controlLength || (kernel.flags&(8|0x20|0x80));}return n;
+    };
+    const bool accumulated=receive && ReceiveAll(slot,fd,flags,bytes.data(),total,shape,meta,probe,result);
+    if(!accumulated)result=(flags&0x40)?Call(receive?212:211,fd,address,flags):IoCall(receive?212:211,fd,address,flags,slot,receive?1:4);
+    else if(result>=0){name=meta.name;kernel.nameLength=meta.nameLength;kernel.flags=meta.flags;if(!meta.boundary)kernel.controlLength=0;}
+
     if (result<0 || !receive) return result;
     // Kernel control output contains newly installed real descriptors. All
     // allocations above precede consumption; translate/install without allocation.
@@ -460,7 +777,7 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
         at+=step;
     }
     offset=0; auto left=(std::min)(static_cast<std::uint64_t>(result),static_cast<std::uint64_t>(bytes.size()));
-    for (const auto& vector : vectors) {
+    if(!(accumulated && (flags&0x20)))for (const auto& vector : vectors) {
         const auto count=static_cast<std::size_t>((std::min)(vector.length,left));
         if (count && !memory.CopyOut(vector.address,bytes.data()+offset,count)) return -14;
         offset+=static_cast<std::size_t>(vector.length); left-=count;
@@ -472,12 +789,24 @@ std::int64_t KernelSyscalls::Message(const X64SyscallFrame& frame,UserAddressSpa
     return memory.CopyOut(frame.rsi,&guest,sizeof(guest)) ? result : -14;
 }
 bool KernelSyscalls::LifecycleReady() const {return devices_ && devices_->lifecycle.Ready();}
+std::int64_t KernelSyscalls::FlushExternalStorage() {
+    if(!devices_ || !devices_->GetExternalStorage())return 0;
+    const char path[]="/mnt/usb";const auto pointer=reinterpret_cast<std::int64_t>(path);std::array<std::int64_t,15> info{};
+    const auto status=ContextCall(43,pointer,reinterpret_cast<std::int64_t>(info.data()));
+    if(status==-2 || (!status && info[0]!=0x65735546))return 0;if(status)return status;
+    const auto fd=ContextCall(56,-100,pointer,0x10000);if(fd<0)return fd;
+    const auto error=ContextCall(82,fd);ContextCall(57,fd);
+    diagnostics::Emit("usb","external stream checkpoint; status="+std::to_string(error));return error;
+}
 void KernelSyscalls::ServiceLifecycle(UserAddressSpace& memory) {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    PumpTerminalSignals();
     if(!devices_ || !devices_->lifecycle.Ready()) return;
     const auto before=devices_->lifecycle.State();
     TraceProcess("scheduler.checkpoint.enter","generation="+std::to_string(before.generation));
     devices_->lifecycle.Service([&]()->std::int64_t {
         auto error=memory.FlushFileMappings();if(!error) error=ContextCall(81);
+        if(!error)error=FlushExternalStorage();
         if(!error && KernelDiskPresent() && !FlushKernelDisk()) error=-5;
         diagnostics::Emit("lifecycle","M9 disk checkpoint; status="+std::to_string(error));diagnostics::Flush();return error;
     });
@@ -486,6 +815,14 @@ void KernelSyscalls::ServiceLifecycle(UserAddressSpace& memory) {
 }
 bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memory, std::int64_t& result)
 {
+    NativeServicesLock servicesLock(NativeServicesMutex());
+    PumpTerminalSignals();
+    if(devices_){
+        devices_->proc->caller.store(process_.pid);devices_->proc->detailsPid=ProcRequest(frame,memory);
+        switch(frame.rax){case 0:case 2:case 4:case 5:case 6:case 17:case 19:case 78:case 89:case 217:case 257:case 262:case 267:case 332:devices_->proc->Refresh(process_.pid);break;default:break;}
+    }
+    if(IpcNamespacePath(frame,memory,result))return true;
+    if(ProcMagic(frame,memory,result))return true;
     if(frame.rax==LifecycleCall) {
         if(!devices_) {result=-95;return true;}
         const auto role=static_cast<unsigned>(frame.rsi);auto& lifecycle=devices_->lifecycle;
@@ -529,13 +866,15 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     if (result) return true;
     const auto previousMask=ContextCall(166,fs_->mask);
     if (previousMask<0) { result=previousMask; return true; }
+    if(IpcCall(frame,memory,result))return true;
     if(Notifications(frame,memory,result))return true;
+    if(Drm(frame,memory,result))return true;
     if(Alsa(frame,memory,result))return true;
     if(Audio(frame,memory,result))return true;
     if(Network(frame,memory,result))return true;
     if(frame.rax==9 && !(frame.r10&0x20)) {
         constexpr std::uint64_t noReplace=0x100000;
-        const auto flags=frame.r10&~noReplace;
+        const auto flags=frame.r10&~(noReplace|0x4000000ULL); // MAP_UNINITIALIZED is an optional hint; mappings remain zeroed.
         if(flags!=1 && flags!=2) { result=-95; return true; }
         if(frame.rdx&~7ULL || !frame.rsi || frame.r9%4096 || static_cast<std::int64_t>(frame.r9)<0) { result=-22; return true; }
         if(frame.rdx&4) { result=-95; return true; }
@@ -606,6 +945,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         result=memory.FlushFileMappings();if(result)return true;
         if(frame.rax==162)result=ContextCall(81);
         else {const auto slot=static_cast<std::int32_t>(frame.rdi);result=slot<0 || slot>=64 || files_->descriptors[slot]<0?-9:ContextCall(267,files_->descriptors[slot]);}
+        if(!result)result=FlushExternalStorage();
         if(!result && (KernelDiskPresent() || KernelDataDiskPresent()) && !FlushKernelDisk())result=-5;return true;
     }
     if(frame.rax==165 || frame.rax==166) {
@@ -615,7 +955,8 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         if(!result && frame.rdx)result=pathAt(frame.rdx,type);if(!result && frame.r8)result=pathAt(frame.r8,options);
         if(result)return true;
         if(!type.empty() && type!="minix" && type!="vfat" && type!="msdos" && type!="ntfs3" && type!="tmpfs"){result=-19;return true;}
-        result=Call(40,frame.rdi?pointer(source.c_str()):0,pointer(target.c_str()),frame.rdx?pointer(type.c_str()):0,frame.r10,frame.r8?pointer(options.c_str()):0);return true;
+        MountOptionsPage data{};if(frame.r8 && !CopyMountOptions(data,options.c_str())){result=-7;return true;}
+        result=Call(40,frame.rdi?pointer(source.c_str()):0,pointer(target.c_str()),frame.rdx?pointer(type.c_str()):0,frame.r10,frame.r8?pointer(data.data()):0);return true;
     }
     if(frame.rax==MapProfiledModuleCall) {
         try {
@@ -659,6 +1000,74 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         if(operation!=8 && !(operation&4)) { result=-95; return true; }
         result=Call(32,files_->descriptors[slot],operation); return true;
     }
+    if(frame.rax==16 && (frame.rsi==0x4d430020u||frame.rsi==0x4d430021u||frame.rsi==0x4d430022u||frame.rsi==0x4d430023u||frame.rsi==0x4d430024u)){
+        const auto slot=static_cast<std::int32_t>(frame.rdi);if(!devices_||slot<0||slot>=64||files_->descriptors[slot]!=-2){result=-9;return true;}
+        if(frame.rsi==0x4d430024u){const auto found=devices_->d12.find(process_.ProcessId());if(found==devices_->d12.end()){result=-2;return true;}D12Layout layout{};if(!memory.CopyIn(&layout,frame.rdx,sizeof layout)){result=-14;return true;}if(layout.count>16){result=-22;return true;}try{std::vector<D12Element> elements(layout.count);if(layout.count&&!memory.CopyIn(elements.data(),layout.elements,elements.size()*sizeof(D12Element))){result=-14;return true;}result=found->second->Layout(layout,std::move(elements));}catch(const std::bad_alloc&){result=-12;}return true;}
+        if(frame.rsi==0x4d430022u||frame.rsi==0x4d430023u){const auto found=devices_->d12.find(process_.ProcessId());if(found==devices_->d12.end()){result=-2;return true;}
+            try{if(frame.rsi==0x4d430022u){D12BufferRequest request{};if(!memory.CopyIn(&request,frame.rdx,sizeof request)){result=-14;return true;}if(request.size>16*1024*1024){result=-22;return true;}std::vector<unsigned char> bytes(static_cast<std::size_t>(request.size));if(request.size&&!memory.CopyIn(bytes.data(),request.data,bytes.size())){result=-14;return true;}result=found->second->Buffer(request,std::move(bytes));}
+            else{D12Work request{};if(!memory.CopyIn(&request,frame.rdx,sizeof request)||!memory.CopyOut(frame.rdx,&request,sizeof request)){result=-14;return true;}result=found->second->Execute(request,*devices_);if(!result&&!memory.CopyOut(frame.rdx,&request,sizeof request))result=-14;}}
+            catch(const std::bad_alloc&){result=-12;}return true;}
+        if(frame.rsi==0x4d430021u){struct Shader{std::uint32_t version,stage;std::uint64_t data,size;} shader{};if(!memory.CopyIn(&shader,frame.rdx,sizeof shader)){result=-14;return true;}if(shader.version!=1||shader.stage>2||shader.size<32||shader.size>1024*1024){result=-22;return true;}
+            const auto found=devices_->d12.find(process_.ProcessId());if(found==devices_->d12.end()){result=-2;return true;}
+            try{std::vector<unsigned char> bytes(static_cast<std::size_t>(shader.size));if(!memory.CopyIn(bytes.data(),shader.data,bytes.size())){result=-14;return true;}result=found->second->Upload(shader.stage,std::move(bytes));}catch(const std::bad_alloc&){result=-12;}return true;}
+        D12Request request{};if(!memory.CopyIn(&request,frame.rdx,sizeof request)||!memory.CopyOut(frame.rdx,&request,sizeof request)){result=-14;return true;}
+        try{const auto owner=process_.ProcessId();auto found=devices_->d12.find(owner);if(found==devices_->d12.end()){if(devices_->d12.size()>=8){result=-12;return true;}found=devices_->d12.emplace(owner,std::make_shared<D12Bridge>()).first;}
+        result=found->second->Run(request,*devices_);if(!result&&!memory.CopyOut(frame.rdx,&request,sizeof request))result=-14;
+        }catch(const std::bad_alloc&){result=-12;}return true;
+    }
+    if(frame.rax==16 && (frame.rsi==MOCO_GPU_QUERY || frame.rsi==MOCO_GPU_PRESENT || frame.rsi==MOCO_GPU_STATS || frame.rsi==MOCO_GPU_READBACK)) {
+        const auto slot=static_cast<std::int32_t>(frame.rdi);
+        if(!devices_ || slot<0 || slot>=64 || files_->descriptors[slot]!=-2){result=-9;return true;}
+        if(frame.rsi==MOCO_GPU_QUERY) {
+            moco_gpu_caps caps{1,0,0,MOCO_GPU_MAX_SURFACES,MOCO_GPU_MAX_DRAWS,0};
+            if(!memory.CopyOut(frame.rdx,&caps,sizeof caps)){result=-14;return true;}
+            bool cpu=false;
+#ifdef MOCO_LKL_CONSOLE_PROBE
+            wchar_t backend[16]{};GetEnvironmentVariableW(L"MOCO_GRAPHICS_BACKEND",backend,16);cpu=std::wstring(backend)==L"cpu";
+#endif
+            caps.available=!cpu && devices_->Graphics().Available();caps.hardware=devices_->Graphics().Statistics().hardware;
+            result=memory.CopyOut(frame.rdx,&caps,sizeof caps)?0:-14;return true;
+        }
+        if(frame.rsi==MOCO_GPU_STATS){const auto stats=devices_->Graphics().Statistics();result=memory.CopyOut(frame.rdx,&stats,sizeof stats)?0:-14;return true;}
+        if(frame.rsi==MOCO_GPU_READBACK) {
+            moco_gpu_readback request{};if(!memory.CopyIn(&request,frame.rdx,sizeof request)){result=-14;return true;}
+            if(request.version!=1 || request.reserved || !request.width || !request.height || request.x>=1280 || request.y>=720 || request.width>1280-request.x || request.height>720-request.y || request.pitch!=request.width*4){result=-22;return true;}
+            try {
+            const auto size=std::size_t(request.width)*request.height*4;std::vector<unsigned char> probe(size);
+            if(!memory.CopyOut(request.pixels,probe.data(),size)){result=-14;return true;}
+            std::uint64_t generation=0;std::vector<std::uint32_t> pixels;if(!devices_->Snapshot(generation,pixels)){result=-11;return true;}
+            for(unsigned y=0;y<request.height;++y)if(!memory.CopyOut(request.pixels+std::uint64_t(y)*request.pitch,pixels.data()+std::size_t(request.y+y)*1280+request.x,request.pitch)){result=-14;return true;}
+            result=0;
+            }catch(const std::bad_alloc&){result=-12;}
+            return true;
+        }
+        moco_gpu_frame header{};if(!memory.CopyIn(&header,frame.rdx,sizeof header)){result=-14;return true;}
+        if(header.version!=1 || header.reserved || header.width!=1280 || header.height!=720 || header.surface_count>MOCO_GPU_MAX_SURFACES || header.draw_count>MOCO_GPU_MAX_DRAWS || !header.serial){result=-22;return true;}
+        try {
+            GpuScene scene;scene.owner=process_.ProcessId();scene.serial=header.serial;
+            std::vector<moco_gpu_surface> surfaces(header.surface_count);scene.draws.resize(header.draw_count);
+            if((!surfaces.empty() && !memory.CopyIn(surfaces.data(),header.surfaces,surfaces.size()*sizeof(moco_gpu_surface))) || (!scene.draws.empty() && !memory.CopyIn(scene.draws.data(),header.draws,scene.draws.size()*sizeof(moco_gpu_draw)))){result=-14;return true;}
+            std::size_t total=0;
+            for(const auto& surface:surfaces) {
+                if(!surface.width || !surface.height || surface.width>4096 || surface.height>4096 || (surface.flags&~3U)){result=-22;return true;}
+                GpuSurfaceUpdate update;update.info=surface;
+                if(!(surface.flags&MOCO_GPU_SOLID)) {
+                    const auto count=std::size_t(surface.width)*surface.height,row=std::size_t(surface.width)*4;
+                    if(count>16*1024*1024-total || surface.pitch<row || surface.pitch>65536){result=-22;return true;}total+=count;
+                    if(surface.pixels) {
+                        const auto span=std::uint64_t(surface.height-1)*surface.pitch+row;
+                        if(surface.pixels>UINT64_MAX-span){result=-14;return true;}
+                        auto pixels=std::make_shared<std::vector<std::uint32_t>>(count);
+                        for(unsigned y=0;y<surface.height;++y)if(!memory.CopyIn(pixels->data()+std::size_t(y)*surface.width,surface.pixels+std::uint64_t(y)*surface.pitch,row)){result=-14;return true;}
+                        update.pixels=std::move(pixels);
+                    }
+                }else if(surface.pixels){result=-22;return true;}
+                scene.surfaces.push_back(std::move(update));
+            }
+            result=devices_->SubmitScene(scene)?0:-22;
+        }catch(const std::bad_alloc&){result=-12;}
+        return true;
+    }
     if (frame.rax==16 && frame.rsi==0x4d430001u) { // Atomic compositor frame.
         const auto slot=static_cast<std::int32_t>(frame.rdi);
         if(slot<0 || slot>=64 || files_->descriptors[slot]!=-2) { result=-9; return true; }
@@ -677,6 +1086,39 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         if (slot<0 || slot>=64 || files_->descriptors[slot]==-1) { result=-9; return true; }
         if (files_->descriptors[slot]<0) return false;
         const auto request=static_cast<std::uint32_t>(frame.rsi);
+        if(request==0x5410 || (request>=0x5402 && request<=0x5404) || request==0x402c542b){const auto access=CheckTtyAccess(files_->descriptors[slot],slot,false,true);if(access){result=access;return true;}}
+        if(request==0x540e || request==0x540f || request==0x5410 || request==0x5422 || request==0x5429){
+            std::array<unsigned char,36> termios{};result=Call(29,files_->descriptors[slot],0x5401,pointer(termios.data()));if(result)return true;
+            Statx info{};const char empty[]="";result=Call(291,files_->descriptors[slot],pointer(empty),0x1000,0x7ff,pointer(&info));if(result)return true;
+            if(info.deviceMajor==5 && info.deviceMinor==2 && (request==0x540f || request==0x5429)){
+                std::uint32_t number=0;result=Call(29,files_->descriptors[slot],0x80045430,pointer(&number));if(result)return true;
+                const auto entry=nativeTerminals.find(DeviceNumber(136+number/256,number%256));
+                const auto state=entry==nativeTerminals.end()?nullptr:entry->second.lock();
+                if(request==0x5429 && (!state || !state->session)){result=-25;return true;}
+                const auto value=state?(request==0x540f?state->foreground:state->session):0;
+                result=memory.CopyOut(frame.rdx,&value,sizeof value)?0:-14;return true;
+            }
+            if(info.deviceMajor<136 || info.deviceMajor>143){result=-25;return true;}
+            const auto device=DeviceNumber(info.deviceMajor,info.deviceMinor);
+            auto tty=process_.controllingTerminal;
+            if(request==0x540e){
+                if(frame.rdx>1){result=-22;return true;}
+                if(!process_.sessionLeader || process_.sessionId!=process_.ProcessId() || (tty && tty->device!=device)){result=-1;return true;}
+                for(auto entry=nativeTerminals.begin();entry!=nativeTerminals.end();)if(entry->second.expired())entry=nativeTerminals.erase(entry);else ++entry;
+                tty=nativeTerminals[device].lock();if(tty && tty->session && tty->session!=process_.sessionId){result=-1;return true;}
+                if(!tty)tty=std::make_shared<NativeProcessState::Terminal>();tty->device=device;tty->session=process_.sessionId;tty->foreground=process_.groupId;
+                nativeTerminals[device]=tty;process_.controllingTerminal=tty;
+                diagnostics::Emit("tty","acquire pid="+std::to_string(process_.ProcessId())+" parent="+std::to_string(process_.parentPid));
+                result=0;return true;
+            }
+            if(!tty || tty->device!=device || tty->session!=process_.sessionId){result=-25;return true;}
+            if(request==0x5422){process_.controllingTerminal.reset();result=0;return true;}
+            if(request==0x540f || request==0x5429){const auto value=request==0x540f?tty->foreground:tty->session;result=memory.CopyOut(frame.rdx,&value,sizeof value)?0:-14;return true;}
+            std::int32_t group=0;if(!memory.CopyIn(&group,frame.rdx,sizeof group)){result=-14;return true;}if(group<=0){result=-22;return true;}
+            bool exists=false;for(const auto backend:nativeBackends)if(backend->process_.sessionId==process_.sessionId && backend->process_.groupId==static_cast<std::uint32_t>(group))exists=true;
+            if(!exists){result=-1;return true;}tty->foreground=static_cast<std::uint32_t>(group);
+            diagnostics::Emit("tty","foreground session="+std::to_string(tty->session)+" group="+std::to_string(group));result=0;return true;
+        }
         if (request==0x5441) { // TIOCGPTPEER returns a new kernel descriptor.
             const auto flags=static_cast<std::uint32_t>(frame.rdx);
             if (flags&~(3u|0x100u|0x800u|0x80000u)) { result=-22; return true; }
@@ -691,8 +1133,10 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         }
         std::size_t size=0; bool output=false;
         switch(request) {
+        case 0x80081272: case 0x1260: size=8; output=true; break; // block capacity, 64-bit LP64
+        case 0x125e: case 0x1268: size=4; output=true; break; // block read-only / sector size
         case 0x5401: size=36; output=true; break; // TCGETS: kernel termios, not libc's larger object
-        case 0x5402: size=36; break; // TCSETS, immediate; draining variants need cooperative support
+        case 0x5402: case 0x5403: case 0x5404: size=36; break;
         case 0x802c542a: size=44; output=true; break; // TCGETS2
         case 0x402c542b: size=44; break; // TCSETS2
         case 0x5413: size=8; output=true; break; // TIOCGWINSZ
@@ -708,19 +1152,18 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         }
         std::array<unsigned char,44> value{};
         if (!memory.CopyIn(value.data(),frame.rdx,size) || (output && !memory.CopyOut(frame.rdx,value.data(),size))) { result=-14; return true; }
-        if (request==0x5402 || request==0x402c542b) {
-            std::uint32_t local=0; std::memcpy(&local,value.data()+12,4);
-            // Nonblocking kernel probes cannot yet implement a blocking
-            // noncanonical VMIN>1 threshold or the VTIME interbyte timer.
-            if (!(local&2) && (value[22] || value[23]>1)) { result=-95; return true; }
+        if(cooperative_ && (request==0x5403 || request==0x5404)){
+            std::uint32_t queued=0;result=Call(29,files_->descriptors[slot],0x5411,pointer(&queued));if(result)return true;
+            if(queued){result=PinIo(slot,files_->descriptors[slot]);if(!result){WaitForIo(slot,4);result=-11;}return true;}
         }
         result=Call(29,files_->descriptors[slot],request,pointer(value.data()));
+        PumpTerminalSignals();
         if (!result && output && !memory.CopyOut(frame.rdx,value.data(),size)) result=-14;
         return true;
     }
     if (frame.rax==41 || frame.rax==53) { // socket/socketpair: real Linux AF_UNIX
         Call(-0x4d4f4351LL,-1,process_.ProcessId());
-        if (static_cast<std::int32_t>(frame.rdi)!=1) { result=-97; return true; }
+        if (static_cast<std::int32_t>(frame.rdi)!=1 && !(frame.rax==41 && frame.rdi==16 && (frame.rsi&15)==3 && frame.rdx==0)) { result=-97; return true; }
         const unsigned needed=frame.rax==53 ? 2 : 1;
         std::array<std::int32_t,2> slots{-1,-1}, actual{-1,-1}; unsigned found=0;
         for (std::size_t i=0;i<files_->descriptors.size() && found<needed;++i) if (files_->descriptors[i]==-1) slots[found++]=static_cast<std::int32_t>(i);
@@ -729,12 +1172,13 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         std::array<std::shared_ptr<DescriptorIdentity>,2> identities;
         for (unsigned i=0;i<needed;++i) identities[i]=std::make_shared<DescriptorIdentity>();
         result=needed==2 ? Call(199,1,static_cast<std::int32_t>(frame.rsi),static_cast<std::int32_t>(frame.rdx),pointer(actual.data())) :
-            Call(198,1,static_cast<std::int32_t>(frame.rsi),static_cast<std::int32_t>(frame.rdx));
+            Call(198,frame.rdi,static_cast<std::int32_t>(frame.rsi),static_cast<std::int32_t>(frame.rdx));
         if (result<0) return true;
         if (needed==1) actual[0]=static_cast<std::int32_t>(result);
         if (needed==2 && !memory.CopyOut(frame.r10,slots.data(),sizeof(slots))) { Call(57,actual[0]); Call(57,actual[1]); result=-14; return true; }
         for (unsigned i=0;i<needed;++i) {
             files_->descriptors[slots[i]]=actual[i]; files_->closeOnExec[slots[i]]=(frame.rsi&0x80000)!=0;
+            identities[i]->netlink=frame.rdi==16;
             files_->identities[slots[i]]=std::move(identities[i]); files_->epolls[slots[i]].reset(); files_->offsets[slots[i]].reset();
         }
         result=needed==1 ? slots[0] : 0; return true;
@@ -763,7 +1207,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             // descriptors (e.g. SO_PEERPIDFD), requiring separate ABI translation.
             if (static_cast<std::int32_t>(frame.rsi)!=1 || !scalar) { result=-95; return true; }
             if (static_cast<std::int32_t>(frame.rsi)==1 &&
-                ((frame.rax==54 && (frame.rdx==18 || frame.rdx==20 || frame.rdx==21 || frame.rdx==66 || frame.rdx==67)) || frame.rdx==16)) {
+                ((frame.rax==54 && (frame.rdx==18 || frame.rdx==21 || frame.rdx==67)) || frame.rdx==16)) {
                 result=-95; return true; // low-water/timeouts and explicit SCM credentials need separate scheduling/translation
             }
             std::uint32_t length=static_cast<std::uint32_t>(frame.r8);
@@ -810,15 +1254,21 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         } else if (transfer) {
             if (frame.rdx>1024*1024) { result=-90; return true; }
             const auto flags=static_cast<std::uint32_t>(frame.r10);
-            if (receive && (flags&0x100)) { result=-95; return true; } // MSG_WAITALL needs incremental scheduler state
             std::vector<unsigned char> bytes(static_cast<std::size_t>(frame.rdx));
             if (frame.rdx && (!memory.CopyIn(bytes.data(),frame.rsi,bytes.size()) ||
                 (receive && !memory.CopyOut(frame.rsi,bytes.data(),bytes.size())))) { result=-14; return true; }
             const auto a=addressPointer ? pointer(address.data()) : 0;
             const auto b=addressPointer ? (receive ? pointer(&length) : length) : 0;
-            result=(flags&0x40) ? Call(receive ? 207 : 206,fd,pointer(bytes.data()),bytes.size(),flags,a,b) :
-                IoCall(receive ? 207 : 206,fd,pointer(bytes.data()),bytes.size(),slot,receive ? 1 : 4,flags,a,b);
-            if (receive && result>=0) {
+            ReceiveShape shape;shape.targets.push_back({frame.rsi,bytes.size()});shape.name=addressPointer;shape.lengthPointer=addressPointer?lengthPointer:0;shape.nameCapacity=capacity;ReceiveMeta meta;
+            auto probe=[&](unsigned char* data,std::size_t size,unsigned probeFlags,ReceiveMeta& out){
+                length=capacity;const auto n=Call(207,fd,pointer(data),size,probeFlags,a,b);
+                if(n>=0){out.nameLength=length;out.name=address;}return n;
+            };
+            const bool accumulated=receive && ReceiveAll(slot,fd,flags,bytes.data(),bytes.size(),shape,meta,probe,result);
+            if(!accumulated)result=(flags&0x40)?Call(receive?207:206,fd,pointer(bytes.data()),bytes.size(),flags,a,b):
+                IoCall(receive?207:206,fd,pointer(bytes.data()),bytes.size(),slot,receive?1:4,flags,a,b);
+            else if(result>=0){address=meta.name;length=meta.nameLength;}
+            if (receive && result>=0 && !(accumulated && (flags&0x20))) {
                 const auto copied=(std::min)(static_cast<std::uint64_t>(result),static_cast<std::uint64_t>(bytes.size()));
                 if (copied && !memory.CopyOut(frame.rsi,bytes.data(),static_cast<std::size_t>(copied))) { result=-14; return true; }
             }
@@ -1033,6 +1483,11 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             pointer(path.c_str()), static_cast<uint32_t>(frame.rax == 21 ? frame.rsi : frame.rdx), frame.rax == 439 ? frame.r10 : 0);
         return true;
     }
+    if(frame.rax==84) { // rmdir -> existing unlinkat path and AT_REMOVEDIR.
+        auto translated=frame;translated.rax=263;translated.rsi=frame.rdi;
+        translated.rdi=static_cast<std::uint64_t>(-100LL);translated.rdx=0x200;
+        return Invoke(translated,memory,result);
+    }
     if(frame.rax==76) {
         std::string path; result=pathAt(frame.rdi,path);
         if(!result) result=Call(45,reinterpret_cast<std::int64_t>(path.c_str()),frame.rsi);
@@ -1097,6 +1552,10 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             if (frame.rax==19 && size && (!memory.CopyIn(data,guest[i].address,size) ||
                 !memory.CopyOut(guest[i].address,data,size))) { result=-14; return true; }
             kernel[i] = {reinterpret_cast<std::uint64_t>(data), size}; offset += size;
+        }
+        if(frame.rax==19) {
+            std::vector<ReadTarget> targets;for(const auto& vector:guest)targets.push_back({vector.address,vector.length});
+            if(TerminalRead(IoDescriptor(slot),slot,targets,memory,result))return true;
         }
         result = IoCall(frame.rax == 19 ? 65 : 66, IoDescriptor(slot), pointer(kernel.data()), kernel.size(), slot, frame.rax==19 ? 1 : 4);
         if (result > static_cast<int64_t>(total)) { result = -5; return true; }
@@ -1209,6 +1668,21 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
             if (result < 0) return true;
         }
     }
+    if(frame.rax==92 || frame.rax==94 || frame.rax==93){
+        if(frame.rax==93){const auto slot=static_cast<std::int32_t>(frame.rdi);result=slot<0 || slot>=64 || files_->descriptors[slot]<0?-9:Call(55,files_->descriptors[slot],frame.rsi,frame.rdx);}
+        else {std::string path;result=pathAt(frame.rdi,path);if(!result)result=Call(54,-100,pointer(path.c_str()),frame.rsi,frame.rdx,frame.rax==94?0x100:0);}
+        return true;
+    }
+    if(frame.rax==280 || frame.rax==268 || frame.rax==452 || frame.rax==260){
+        std::string path;std::int64_t dir=-100;const bool times=frame.rax==280;
+        if(frame.rsi){result=pathAt(frame.rsi,path);if(result)return true;if(!directory(frame.rdi,path,dir)){result=-9;return true;}}
+        else {const auto slot=static_cast<std::int32_t>(frame.rdi);if(!times || slot<0 || slot>=64 || files_->descriptors[slot]<0){result=-9;return true;}dir=files_->descriptors[slot];}
+        if(times){std::array<std::int64_t,4> values{};if(frame.rdx && !memory.CopyIn(values.data(),frame.rdx,sizeof values)){result=-14;return true;}
+            result=Call(88,dir,frame.rsi?pointer(path.c_str()):0,frame.rdx?pointer(values.data()):0,frame.r10);
+        }else if(frame.rax==260)result=Call(54,dir,pointer(path.c_str()),frame.rdx,frame.r10,frame.r8);
+        else result=Call(frame.rax==452?452:53,dir,pointer(path.c_str()),frame.rdx,frame.rax==452?frame.r10:0);
+        return true;
+    }
     if (frame.rax == 59) {
         std::string path;
         result = pathAt(frame.rdi, path);
@@ -1238,6 +1712,14 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         auto image = std::make_unique<ExecImage>();
         result = LoadExecImage(path, *image);
         if (result) return true;
+        if(!image->scriptPrefix.empty()){
+            std::vector<std::string> values=image->scriptPrefix;
+            if(!arguments.argv.empty())values.insert(values.end(),arguments.argv.begin()+1,arguments.argv.end());
+            if(values.size()>32){result=-7;return true;}
+            std::size_t bytes=0;for(const auto& value:arguments.environment)bytes+=value.size()+1;
+            for(const auto& value:values)bytes+=value.size()+1;
+            if(bytes>8192){result=-7;return true;}arguments.argv=std::move(values);
+        }
         arguments.auxEntry=image->auxEntry; arguments.auxPhdr=image->auxPhdr; arguments.auxPhnum=image->auxPhnum;
         arguments.auxBase=image->auxBase; arguments.execPath=image->arguments.execPath;
         image->arguments = std::move(arguments);
@@ -1385,6 +1867,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         const auto duplicate = fd >= 0 ? Call(23, fd) : fd;
         if (fd >= 0 && duplicate < 0) { result = duplicate; return true; }
         // Duplicate first: failure must preserve an existing target descriptor.
+        if(files_->identities[target])CloseMqueue(files_->identities[target]->mqueue);
         if (files_->descriptors[target] >= 0) Call(57, files_->descriptors[target]);
         files_->descriptors[target] = duplicate;
         files_->offsets[target] = files_->offsets[source];
@@ -1404,6 +1887,14 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
                     if (files_->descriptors[slot] != -1) continue;
                     files_->closeOnExec[slot] = (frame.rdx & 0x80000) != 0;
                     files_->identities[slot]=std::make_shared<DescriptorIdentity>(); files_->epolls[slot].reset();
+                    files_->identities[slot]->procPid=ProcRequest(frame,memory);
+                    if(devices_ && path=="/dev/dri/card0"){
+                        if((frame.rdx&~0x88802ULL) || (frame.rdx&3)!=2){result=-22;return true;}
+                        const auto fd=Call(19,0,0x800);if(fd<0){result=fd;return true;}
+                        try{files_->identities[slot]->drm=DrmFile::Open(*devices_);}catch(...){Call(57,fd);throw;}
+                        files_->identities[slot]->drm->nonblocking=(frame.rdx&0x800)!=0;files_->descriptors[slot]=fd;files_->offsets[slot].reset();result=slot;
+                        diagnostics::Emit("drm","M18 UWP virtual KMS card opened; render/PRIME=false; atomic=true; GEM names=true");return true;
+                    }
                     if (devices_ && path == "/dev/input/event0") {
                         if ((frame.rdx & ~0x88000ULL) != 0 && (frame.rdx & ~0x88000ULL) != 0x800) { result = -95; return true; }
                         files_->descriptors[slot] = -3; result = static_cast<int64_t>(slot); return true;
@@ -1413,7 +1904,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
                         if((frame.rdx&~0x88803ULL) || (!control && mode!=1 && mode!=2) || mode==3){result=-95;return true;}
                         std::shared_ptr<HostPcm> stream;
                         if(!control){stream=HostPcm::Create(devices_->audio,result);if(!stream)return true;}
-                        auto description=std::make_shared<AlsaPcm>(stream);description->nonblocking=(frame.rdx&0x800)!=0;
+                        auto description=std::make_shared<AlsaPcm>(stream,devices_->audio);description->nonblocking=(frame.rdx&0x800)!=0;
                         const auto fd=Call(19,0,0x800);if(fd<0){result=fd;return true;}
                         files_->identities[slot]->alsa=std::move(description);files_->identities[slot]->audio=std::move(stream);
                         files_->descriptors[slot]=fd;files_->offsets[slot].reset();result=static_cast<std::int64_t>(slot);
@@ -1445,7 +1936,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         }
         result = -36; return true;
     }
-    if (frame.rax != 0 && frame.rax != 1 && frame.rax != 3 && frame.rax != 8 && frame.rax != 74 && frame.rax != 217) return false;
+    if (frame.rax != 0 && frame.rax != 1 && frame.rax != 3 && frame.rax != 8 && frame.rax != 74 && frame.rax != 75 && frame.rax != 217) return false;
     const auto slot = static_cast<int32_t>(frame.rdi);
     if (slot < 0 || slot >= static_cast<int32_t>(files_->descriptors.size()) || IoDescriptor(slot) == -1) {
         result = -9; return true;
@@ -1453,7 +1944,10 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     const auto fd = IoDescriptor(slot);
     if (frame.rax == 3) {
         result = fd >= 0 ? Call(57, fd) : 0;
-        if (!result) { files_->descriptors[slot] = -1; files_->closeOnExec[slot] = false; files_->offsets[slot].reset(); files_->identities[slot].reset(); files_->epolls[slot].reset(); }
+        // Linux retires the fd even when flush/close returns EIO or EINTR.
+        // Keeping this slot could redirect a retry to a reused kernel fd.
+        if(files_->identities[slot])CloseMqueue(files_->identities[slot]->mqueue);
+        files_->descriptors[slot] = -1; files_->closeOnExec[slot] = false; files_->offsets[slot].reset(); files_->identities[slot].reset(); files_->epolls[slot].reset();
         return true;
     }
     if (fd == -4 || fd == -5) {
@@ -1496,7 +1990,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
         return true;
     }
     if (frame.rax == 3) { result = Call(57, fd); if (!result) files_->descriptors[slot] = -1; return true; }
-    if (frame.rax == 74) { result = Call(82, fd); return true; }
+    if (frame.rax == 74 || frame.rax == 75) { result = Call(frame.rax==74?82:83, fd); return true; }
     if (frame.rax == 8) { result = Call(62, fd, static_cast<int64_t>(frame.rsi), static_cast<int32_t>(frame.rdx)); return true; }
     const auto size = static_cast<std::size_t>((std::min)(frame.rdx, std::uint64_t(65536)));
     if (!size) { result = 0; return true; }
@@ -1504,6 +1998,7 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
     if ((frame.rax==0 || frame.rax==217) && (!memory.CopyIn(bytes.data(),frame.rsi,size) ||
         !memory.CopyOut(frame.rsi,bytes.data(),size))) { result=-14; return true; }
     if (frame.rax == 1 && !memory.CopyIn(bytes.data(), frame.rsi, size)) { result = -14; return true; }
+    if(frame.rax==0 && TerminalRead(fd,slot,{{frame.rsi,size}},memory,result))return true;
     result = frame.rax==217 ? Call(61,fd,pointer(bytes.data()),size) :
         IoCall(frame.rax==0 ? 63 : 64,fd,pointer(bytes.data()),size,slot,frame.rax==0 ? 1 : 4);
     if (result > static_cast<int64_t>(size)) { result = -5; return true; }
@@ -1512,3 +2007,6 @@ bool KernelSyscalls::Invoke(const X64SyscallFrame& frame, UserAddressSpace& memo
 }
 } } }
 
+
+#include "kernel_ipc.h"
+#include "kernel_ipc_namespace.h"

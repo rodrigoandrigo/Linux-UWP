@@ -1,0 +1,4 @@
+moco-distributions-v1
+alpine	Alpine 3.25.1 (nativo)	minix	x86_64	musl	LinuxRootfs/LinuxRootfsSeed.img	63251DE2A1E46EAC300C7E3368D6F8D1926F95F5ACC8C8B7C47ED5D342B73D05	/bin/sh	shared	1	1	app-wayland	
+coreplus	CorePlus 17.1 (i386)	live-iso	i386	glibc		309FC9C6F6502FD4D26ED4D17C30D1EC7618E49191A842EC6AA248817201CEC6	/bin/sh	private	0	0	X11	ABI i386: executor nativo i386 nao implementado; loader glibc: integracao glibc nao implementada; converter para imagem rootfs perfilada antes de iniciar; desktop original requer servidor/ponte X11, ainda nao implementado
+dsl	DSL 2024 rc7 (i386)	live-iso	i386	glibc		5408C352C89D0E92DE340000FEBCB4E4159F7FB5670FB358A4DA19E473CA2504	/bin/sh	private	0	0	X11	ABI i386: executor nativo i386 nao implementado; loader glibc: integracao glibc nao implementada; converter para imagem rootfs perfilada antes de iniciar; desktop original requer servidor/ponte X11, ainda nao implementado

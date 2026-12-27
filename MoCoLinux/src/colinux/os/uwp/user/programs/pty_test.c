@@ -36,11 +36,10 @@ int main(int argc,char **argv) {
     CHECK(read(slave,bytes,sizeof(bytes))==4 && !memcmp(bytes,"abc\n",4));
     CHECK(write(slave,"out\n",4)==4 && read(master,bytes,sizeof(bytes))==5 && !memcmp(bytes,"out\r\n",5));
     cfmakeraw(&mode); CHECK(!tcsetattr(slave,TCSANOW,&mode));
-    struct termios unsupported=mode; unsupported.c_cc[VTIME]=1;
-    CHECK(tcsetattr(slave,TCSANOW,&unsupported)==-1 && errno==EOPNOTSUPP);
-    unsupported=mode; unsupported.c_cc[VMIN]=2;
-    CHECK(tcsetattr(slave,TCSANOW,&unsupported)==-1 && errno==EOPNOTSUPP);
-    CHECK(!tcgetattr(slave,&unsupported) && unsupported.c_cc[VTIME]==0 && unsupported.c_cc[VMIN]==1);
+    struct termios extended=mode; extended.c_cc[VTIME]=1; extended.c_cc[VMIN]=2;
+    CHECK(!tcsetattr(slave,TCSANOW,&extended));
+    CHECK(!tcgetattr(slave,&extended) && extended.c_cc[VTIME]==1 && extended.c_cc[VMIN]==2);
+    CHECK(!tcsetattr(slave,TCSANOW,&mode));
     const unsigned char binary[]={0,10,13,127,255}; CHECK(write(master,binary,sizeof(binary))==sizeof(binary));
     watched.revents=0; CHECK(poll(&watched,1,1000)==1 && read(slave,bytes,sizeof(bytes))==sizeof(binary) && !memcmp(bytes,binary,sizeof(binary)));
     int packet=1; CHECK(!ioctl(master,TIOCPKT,&packet)); CHECK(write(slave,"pkt",3)==3);

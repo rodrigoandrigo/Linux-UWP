@@ -1,4 +1,4 @@
-<Page
+﻿<Page
     x:Class="Linux_Xbox.DirectXPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -31,48 +31,79 @@
         </Style>
     </Page.Resources>
     <Grid PointerPressed="OnHostPointerPressed" GotFocus="OnHostFocusChanged">
-        <SwapChainPanel x:Name="swapChainPanel"
-                        HorizontalAlignment="Stretch"
-                        VerticalAlignment="Stretch" />
-        <StackPanel x:Name="controlsPanel" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="24" MaxWidth="800">
-            <StackPanel Orientation="Horizontal">
-                <Button x:Name="sessionButton" Content="Iniciar Linux" Click="OnSessionClick" />
-                <Button x:Name="acceptanceButton" Content="Validar M6 inicial" Click="OnAcceptanceClick" Margin="12,0,0,0" />
-                <Button Content="Mostrar/ocultar terminal" Click="OnToggleTerminal" Margin="12,0,0,0" />
-                <Button x:Name="waylandButton" Content="Abrir desktop" Click="OnWaylandClick" Margin="12,0,0,0" IsEnabled="False" />
+        <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /></Grid.RowDefinitions>
+        <SwapChainPanel x:Name="swapChainPanel" Grid.Row="1" HorizontalAlignment="Stretch" VerticalAlignment="Stretch" />
+        <Grid Grid.Row="0" Background="#101C2C" Padding="16,8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
+            <StackPanel><TextBlock x:Name="sessionTitle" Text="Linux UWP" Foreground="#F3F7FF" FontSize="22" />
+                <TextBlock x:Name="sessionState" Text="Escolha o ambiente para iniciar." Foreground="#B8D2EA" TextWrapping="Wrap" /></StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="Console" Click="OnToggleTerminal" Margin="8,0" />
+                <Button x:Name="waylandButton" Content="Abrir desktop" Click="OnWaylandClick" IsEnabled="False" Margin="8,0" />
+                <Button x:Name="controlsToggle" Content="Ocultar controles" Click="OnToggleControls" />
             </StackPanel>
-            <Button x:Name="acceptancePersistenceButton" Content="Validar M6 persistência (após reiniciar)" Click="OnAcceptancePersistenceClick" Margin="0,8,0,0" />
-            <Button x:Name="lifecycleAcceptanceButton" Content="Validar M9.4: terminal, desktop e dashboard" Click="OnLifecycleAcceptanceClick" Margin="0,8,0,0" />
-            <Button x:Name="recoveryButton" Content="Recuperar sessão M9 existente" Click="OnRecoveryClick" Margin="0,8,0,0" />
-            <StackPanel x:Name="dashboardControls" Orientation="Horizontal" Margin="0,8,0,0">
-                <Button x:Name="dashboardDepartureButton" Content="Preparar ida ao dashboard" Click="OnDashboardDepartureClick" IsEnabled="False" />
-                <Button x:Name="dashboardReturnButton" Content="Confirmar retorno e coletar" Click="OnDashboardReturnClick" Margin="12,0,0,0" />
-            </StackPanel>
-            <Button x:Name="cancelDashboardButton" Content="Cancelar espera e usar desktop" Click="OnCancelDashboardClick" Margin="0,8,0,0" IsEnabled="False" />
-            <Border Background="#F5081424" BorderBrush="#385A7F" BorderThickness="1" Padding="8" Margin="0,8,0,0">
-                <TextBlock x:Name="acceptanceStatus" Text="M6: conclua a validação inicial, feche e reabra o app; depois valide a persistência." Foreground="#F3F7FF" TextWrapping="Wrap" />
-            </Border>
-            <Border x:Name="terminalPanel" Width="560" HorizontalAlignment="Left" Background="#F5081424" BorderBrush="#89B5DE" BorderThickness="2" Padding="12" Margin="0,12,0,0"><StackPanel>
+        </Grid>
+        <Border x:Name="controlsPanel" Grid.Row="1" Background="#F5101C2C" BorderBrush="#547DA4" BorderThickness="1" Padding="20" Margin="24" MaxWidth="680" HorizontalAlignment="Left" VerticalAlignment="Stretch">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Spacing="10">
+                <TextBlock Text="Iniciar uma sessão Linux" Foreground="White" FontSize="28" />
+                <TextBlock Text="O kernel LKL é compartilhado pelos ambientes. O desktop e os aplicativos aparecem nesta área depois da inicialização." Foreground="#B8D2EA" TextWrapping="Wrap" />
+                <Button x:Name="sessionButton" Content="Iniciar desktop do ambiente LKL" Click="OnSessionClick" HorizontalAlignment="Stretch" />
+                <TextBlock Text="Ou selecione uma distribuição preparada" Foreground="White" FontSize="20" Margin="0,12,0,0" />
+<ComboBox x:Name="distributionSelector" Header="Distribuição" SelectionChanged="OnDistributionChanged" HorizontalAlignment="Stretch" Margin="0,8,0,0" />
+            <ComboBox x:Name="distributionMode" Header="Modo" SelectionChanged="OnDistributionChanged" HorizontalAlignment="Stretch">
+                <ComboBoxItem Content="Console Linux (PTY)" />
+                <ComboBoxItem Content="Desktop Wayland do app" />
+            </ComboBox>
+            <TextBlock x:Name="distributionStatus" TextWrapping="Wrap" Margin="0,4,0,0" />
+            <Button x:Name="distributionButton" Content="Iniciar distribuição" Click="OnDistributionClick" Margin="0,8,0,0" IsEnabled="False" />
+            
+                <Border BorderBrush="#385A7F" BorderThickness="0,1,0,0" Padding="0,12,0,0" Margin="0,8,0,0"><StackPanel Spacing="8">
+                    <TextBlock Text="Diagnóstico i386 isolado" Foreground="White" FontSize="20" />
+                    <TextBlock Text="M41 testa GS:0 e uma exceção i386 fora da sessão Linux. O teste pode encerrar o app; reabra para coletar o resultado. Os discos são preservados." Foreground="#EACB9B" TextWrapping="Wrap" />
+                    <Button x:Name="m41Button" Content="Executar M41 isolada (pode encerrar o app)" Click="OnM41Click" IsEnabled="{Binding IsEnabled, ElementName=sessionButton}" HorizontalAlignment="Stretch" />
+                </StackPanel></Border>
+<Button x:Name="usbScanButton" Content="Atualizar dispositivos USB" Click="OnUsbScanClick" Margin="0,8,0,0" />
+            <TextBlock x:Name="usbStatus" Text="Arquivos USB: leitura e escrita em /mnt/usb após iniciar o Linux." Foreground="#F3F7FF" TextWrapping="Wrap" />
+            
+                <TextBlock x:Name="acceptanceStatus" Text="Pronto para iniciar. Nenhuma sessão Linux ativa." Foreground="#B8D2EA" TextWrapping="Wrap" />
+            </StackPanel></ScrollViewer>
+        </Border>
+<Border x:Name="terminalPanel" Width="560" HorizontalAlignment="Right" Background="#F5081424" BorderBrush="#89B5DE" BorderThickness="2" Padding="12" Margin="16" Grid.Row="1" VerticalAlignment="Bottom" Visibility="Collapsed"><StackPanel>
                 <ScrollViewer x:Name="terminalScroll" MaxHeight="350" VerticalScrollBarVisibility="Auto">
-                    <TextBlock x:Name="terminalOutput" Text="Inicie o Linux e escolha Abrir desktop, ou digite session, para abrir os aplicativos."
-                               FontFamily="Consolas" FontSize="16" Foreground="#FFB8F5CE" TextWrapping="Wrap" />
+                    <TextBlock x:Name="terminalOutput" Text="Inicie o Linux e escolha Abrir desktop, ou digite session, para abrir os aplicativos." FontFamily="Consolas" FontSize="16" Foreground="#FFB8F5CE" TextWrapping="Wrap" />
                 </ScrollViewer>
                 <TextBox x:Name="terminalCommand" PlaceholderText="Comando Linux (help para listar)" IsEnabled="False" KeyDown="OnTerminalKeyDown" Margin="0,10,0,0" MaxLength="254" />
                 <Button x:Name="terminalSend" Content="Executar" Click="OnTerminalSend" IsEnabled="False" Margin="0,8,0,0" />
             </StackPanel>
             </Border>
-            <StackPanel x:Name="diagnosticPanel" Background="#F5081424">
+            
+        <!-- Retained only for activation/script compatibility; retired from the desktop UI. -->
+        <StackPanel x:Name="legacyTests" Visibility="Collapsed"><Button x:Name="acceptanceButton" Content="Validar M6 inicial" Click="OnAcceptanceClick" Margin="12,0,0,0" />
+                
+<Button x:Name="acceptancePersistenceButton" Content="Validar M6 persistência (após reiniciar)" Click="OnAcceptancePersistenceClick" Margin="0,8,0,0" />
+            
+<Button x:Name="lifecycleAcceptanceButton" Content="Validar M9.4: terminal, desktop e dashboard" Click="OnLifecycleAcceptanceClick" Margin="0,8,0,0" />
+            
+<Button x:Name="recoveryButton" Content="Recuperar sessão M9 existente" Click="OnRecoveryClick" Margin="0,8,0,0" />
+            
+<StackPanel x:Name="dashboardControls" Orientation="Horizontal" Margin="0,8,0,0">
+                <Button x:Name="dashboardDepartureButton" Content="Preparar ida ao dashboard" Click="OnDashboardDepartureClick" IsEnabled="False" />
+                <Button x:Name="dashboardReturnButton" Content="Confirmar retorno e coletar" Click="OnDashboardReturnClick" Margin="12,0,0,0" />
+            </StackPanel>
+            
+<Button x:Name="cancelDashboardButton" Content="Cancelar espera e usar desktop" Click="OnCancelDashboardClick" Margin="0,8,0,0" IsEnabled="False" />
+            
+<StackPanel x:Name="diagnosticPanel" Background="#F5081424">
+            <Button x:Name="elf32Button" Content="Probe ELF32/TLS nativo (M40)" Click="OnElf32Click" IsEnabled="{Binding IsEnabled, ElementName=sessionButton}" />
             <Button x:Name="m7Button" Content="Validar M7: FS, musl e TLS" Click="OnM7Click" />
             <Button x:Name="nativeSmokeButton" Content="Testar ELF Linux" Click="OnNativeSmokeClick" />
-            <TextBlock x:Name="nativeSmokeStatus" Text="Teste do executor de programas Linux."
-                       Foreground="White" FontSize="18" TextWrapping="Wrap" Margin="0,12,0,0" />
+            <TextBlock x:Name="nativeSmokeStatus" Text="Teste do executor de programas Linux." Foreground="White" FontSize="18" TextWrapping="Wrap" Margin="0,12,0,0" />
             <Button x:Name="kernelBootButton" Content="Iniciar kernel Linux (teste)" Click="OnKernelBootClick" Margin="0,20,0,0" />
             <ScrollViewer MaxHeight="420" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
-                <TextBlock x:Name="kernelBootStatus" Text="Kernel Linux 6.12 em modo usuário. O teste inicia, verifica o VFS e encerra o kernel."
-                           Foreground="White" FontSize="16" TextWrapping="Wrap" Margin="0,12,0,0" />
+                <TextBlock x:Name="kernelBootStatus" Text="Kernel Linux 6.12 em modo usuário. O teste inicia, verifica o VFS e encerra o kernel." Foreground="White" FontSize="16" TextWrapping="Wrap" Margin="0,12,0,0" />
             </ScrollViewer>
             </StackPanel>
         </StackPanel>
-        <Button x:Name="controlsToggle" Content="Ocultar controles" Click="OnToggleControls" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="16" />
     </Grid>
 </Page>

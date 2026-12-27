@@ -1,0 +1,41 @@
+{
+  "SourceName": "CorePlus-17.1.iso",
+  "SourceSha256": "309FC9C6F6502FD4D26ED4D17C30D1EC7618E49191A842EC6AA248817201CEC6",
+  "SourceBytes": 289406976,
+  "MachineEmulation": false,
+  "Format": "live-iso",
+  "Payload": "boot/core.gz",
+  "PreparedRuntime": false,
+  "OriginalGraphics": "X11",
+  "Executables": [
+    {
+      "Path": "bin/busybox",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": "/lib/ld-linux.so.2"
+    },
+    {
+      "Path": "lib/ld-linux.so.2",
+      "Class": 1,
+      "Machine": 3,
+      "Architecture": "i386",
+      "Interpreter": ""
+    }
+  ],
+  "Architectures": [
+    "i386"
+  ],
+  "Libc": "glibc",
+  "CanStart": false,
+  "Blockers": [
+    "ABI i386: executor nativo i386 nao implementado",
+    "loader glibc: integracao glibc nao implementada",
+    "converter para imagem rootfs perfilada antes de iniciar",
+    "desktop original requer servidor/ponte X11, ainda nao implementado"
+  ],
+  "ConsoleSupported": false,
+  "AppWaylandSupported": false,
+  "OriginalDesktopSupported": false,
+  "CatalogName": "CorePlus 17.1 (i386)"
+}

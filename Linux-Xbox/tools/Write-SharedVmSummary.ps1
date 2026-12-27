@@ -1,0 +1,11 @@
+#requires -Version 7.0
+$ErrorActionPreference='Stop'
+$p=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'));$v="$p/validation";$d="$p/AppPackages/M36.3"
+$checks=@{'shared-vm-workers.log'='PASS: shared VM ownership';'shared-vm-signals.log'='PASS: M28 cases All';'shared-vm-signals-dynamic.log'='PASS: M28 cases All';'shared-vm-ipc.log'='PASS: M30 cases All';'shared-vm-process.log'='PASS: M31 cases All';'shared-vm-fairness.log'='PASS: M35 cases All';'shared-vm-network.log'='PASS: M11 pins';'shared-vm-lkl.log'='64 processes, 0 failures';'shared-vm-foot.log'='PASS: M26 interactive top';'shared-vm-tls.log'='PASS: M7 shared controller'}
+foreach($key in $checks.Keys){if(!(Get-Content "$v/$key" -Raw).Contains($checks[$key])){throw "Missing $key"}}
+& C:/msys64/ucrt64/bin/python.exe -X utf8 "$PSScriptRoot/Test-SharedVmPackage.py" "$d/Linux-Xbox_M36.3_1.0.0.0_x64_Debug.msix"|Out-Host
+if($LASTEXITCODE){throw 'Shared VM package validation failed'}
+$s=Get-Content "$d/signature-validation.json" -Raw|ConvertFrom-Json;$pkg=Get-Content "$d/shared-vm-package-validation.json" -Raw|ConvertFrom-Json;$a=Get-Content "$d/package-audit.json" -Raw|ConvertFrom-Json
+if(!$s.CmsSignatureValid -or !$s.PayloadBlockHashesValid -or !$s.SignedBlockmapDigestValid -or $s.Sha256 -ne $pkg.Sha256 -or $a.ExternalPackageDependencies){throw 'Invalid signature or dependencies'}
+[pscustomobject]@{SharedVmOwnership=$true;WorkerParking=$true;GlobalServiceGate=$true;ConcurrentHostWorkers=2;SerializedSharedMappingUpdates=200;RuntimeLinuxExecutors=1;GuestParallelEnabled=$false;Scope='shared VM infrastructure and native syscall bridge synchronization; Linux worker pool not enabled';Checks=$checks;Configuration='Debug x64';Package=$pkg;Signature=$s;LocalRuntimeDlls=$a.LocalPeDependencies;PackageInstalled=$false;CertificateImported=$false;XboxHardwareExecuted=$false;Limitations=@('cooperative safe points; no forced preemption','raw ProcessState interface remains controller/dispatcher scoped','general native host aggregate not rerun; previous antivirus lock remains separately documented')}|ConvertTo-Json -Depth 9|Set-Content "$v/shared-vm-summary.json"
+'PASS: shared VM infrastructure, parking, service gate, regressions and signed package; no installation.'

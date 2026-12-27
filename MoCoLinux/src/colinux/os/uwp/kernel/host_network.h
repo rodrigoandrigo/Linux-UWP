@@ -24,6 +24,7 @@ public:
     std::int64_t Name(bool peer,HostAddress&);
     std::int64_t Send(const unsigned char*,std::size_t,int flags,const HostAddress*);
     std::int64_t Receive(unsigned char*,std::size_t,int flags,HostAddress&,std::uint32_t& messageFlags);
+    std::int64_t PeekAll(unsigned char*,std::size_t,int flags,HostAddress&,std::uint32_t& messageFlags);
     std::uint32_t Poll(std::uint32_t events);
     std::int64_t GetOption(int level,int name,std::vector<unsigned char>&);
     std::int64_t SetOption(int level,int name,const std::vector<unsigned char>&);

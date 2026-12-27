@@ -1,0 +1,98 @@
+{
+  "Schema": "moco-native-signals-v1",
+  "Milestone": "M28",
+  "SA_SIGINFO": true,
+  "Sigaltstack": true,
+  "SS_AUTODISARM": true,
+  "RealtimeSignals": true,
+  "SignalRange": [
+    1,
+    64
+  ],
+  "RealtimeRange": [
+    32,
+    64
+  ],
+  "MuslRealtimeRange": [
+    34,
+    64
+  ],
+  "QueueLimitPerProcess": 256,
+  "HandlerDepthLimit": 16,
+  "MinimumAltStackBytes": 16384,
+  "MinimumPublishedAuxv": 51,
+  "SiginfoBytes": 128,
+  "StackAbiBytes": 24,
+  "UcontextBytes": 936,
+  "FpstateBytes": 512,
+  "Syscalls": [
+    "rt_sigaction",
+    "rt_sigprocmask",
+    "rt_sigpending",
+    "rt_sigreturn",
+    "sigaltstack",
+    "rt_sigtimedwait",
+    "rt_sigqueueinfo",
+    "rt_tgsigqueueinfo",
+    "kill",
+    "tkill",
+    "tgkill"
+  ],
+  "Integration": [
+    "existing native task scheduler",
+    "shared VM and pthread task groups",
+    "existing futex waits",
+    "signalfd and epoll",
+    "ELF profiles and musl restorer"
+  ],
+  "QueueOrder": "directed before shared, ascending signal number and FIFO per real-time signal; SIGKILL first",
+  "StandardSignals": "coalesced, first siginfo retained",
+  "QueueFull": "EAGAIN",
+  "Sigreturn": "edited native GPRs, signal mask and legacy FXSAVE; validates code, native or registered signal stack, MXCSR and altstack",
+  "Delivery": "cooperative syscall, scheduler and supported fault boundaries",
+  "HostDispatch": "private guarded stack, guest frame copied after Windows exception dispatch",
+  "Exec": "preserves pending signals and mask; resets caught actions and alternate stack",
+  "Fork": "inherits mask/actions/alternate stack, starts with empty pending queues",
+  "Threads": "private directed queues, shared process queue and limit, alternate stack per task",
+  "Limitations": [
+    "legacy FXSAVE only; no AVX XSAVE context",
+    "no arbitrary unregistered stack switch through ucontext",
+    "no ptrace or core dumps",
+    "not asynchronous instruction preemption",
+    "no full Linux process isolation"
+  ],
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_signal_abi.h",
+      "Sha256": "34EAFA43CF96B060EA03AD151247273544DE7CA583A91FF7CFB74AFE94DE2E35"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_signal_context.h",
+      "Sha256": "43B4ED3F5CAEDF63BC9A4A494AE2DDEA8A0E3DC7814A25FC8AFC502EE84E3C21"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_process_state.h",
+      "Sha256": "477BCDAB8F2A06C1350478A5BAFE716B757FD7ADE40C76B353289065E7C794F5"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_entry_x64.asm",
+      "Sha256": "43A4A607E7401ECFF870F76272B09ED49304EE1AD2EB3F4E869F3280042AAED5"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_notifications.h",
+      "Sha256": "0AF0CF84FE5BACA055CD916013231BE6F8B0E35FC28BF0837591EDEC6A1588A8"
+    }
+  ]
+}

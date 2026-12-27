@@ -1,0 +1,21 @@
+{
+  "Schema": "moco-d3d12-bridge-v1",
+  "Texture": "BGRA8 1280x720",
+  "Commands": [
+    "query",
+    "create",
+    "clear-submit",
+    "wait",
+    "present-staged",
+    "destroy",
+    "draw",
+    "dispatch",
+    "present-shared"
+  ],
+  "StagedPresentation": true,
+  "DirectSharedTexture": true,
+  "SharedFence": true,
+  "ShaderUpload": true,
+  "MaxOwners": 8,
+  "HeaderSha256": "4EA7476ABB997292E8825043D9838345CFE1C530C4F56B310C4C09AE8E1D42F4"
+}

@@ -1,8 +1,10 @@
-/* SPDX-License-Identifier: GPL-2.0-or-later */
+﻿/* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "pch.h"
 #include "../MoCoLinux/src/colinux/os/uwp/kernel/optional_data_volume.h"
 #include "DirectXPage.xaml.h"
 #include "AcceptanceDiagnostics.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/elf32_probe.h"
+#include "../MoCoLinux/src/colinux/os/uwp/user/m41_probe.h"
 #include "../MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/native_smoke.h"
 #include <cstdio>
@@ -87,6 +89,7 @@ void DirectXPage::RequestSessionRecovery() {
             std::array<std::wstring,8> values={L"recovery",L"desktop-recover",disk,package+L"\\Assets\\LinuxUserspace\\ld-musl-x86_64.so.1",package+L"\\Assets\\LinuxUserspace\\ld-musl-x86_64.so.1.moco",package+L"\\Assets\\LinuxGraphics",local+L"\\m95-framebuffer.bgra",package+L"\\Assets\\LinuxUserspace\\busybox.elf"};
             std::array<wchar_t*,8> args{};for(unsigned i=0;i<8;++i)args[i]=const_cast<wchar_t*>(values[i].c_str());
             DesktopRecoveryOptions options;options.devices=&page->m_main->GetGuestDevices();options.publish=publish;
+            options.devices->SetExternalStorage(moco::uwp::CreateRemovableStorage());
             moco::uwp::kernel::DataVolume data;if(moco::uwp::kernel::OptionalDataVolume(local,data))options.dataVolume=&data;
             options.consoleOutput=[page,dispatcher](const std::string& bytes) {
                 dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([page,bytes] {
@@ -213,6 +216,74 @@ void DirectXPage::RequestLifecycleAcceptance() {
             if(!acceptance->State().complete) acceptance->Fail("desktop ended before the lifecycle cycle");
         } catch(Platform::Exception^ error) {acceptance->Fail("WinRT HRESULT="+std::to_string(error->HResult));}
         catch(...) {acceptance->Fail("M9 acceptance host exception");}
+    }));
+}
+void DirectXPage::OnM41Click(Platform::Object^,RoutedEventArgs^) {RequestM41Probe();}
+bool DirectXPage::TryCollectM41() {
+    using namespace moco::uwp;
+    const auto path=std::wstring(Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data())+L"\\m41-probe";
+    std::string bytes;if(!diagnostics::ReadBounded(path+L".state",bytes))return false;
+    M41Result before;if(!M41Result::Parse(bytes,before)){acceptanceStatus->Text=L"Estado M41 inválido preservado. Exporte os arquivos antes de repetir.";return true;}
+    M41Result result;const auto ok=CollectM41(path,m41detail::ProcessRun(),result);
+    const std::string detail=ok?"M41: GS:0="+result.tls+"; excecao="+result.exception+"; coleta_nova_abertura="+(result.collected?"sim":"nao"):"M41: falha ao coletar; arquivos anteriores preservados";
+    acceptanceStatus->Text=ref new Platform::String(std::wstring(detail.begin(),detail.end()).c_str());
+    if(!before.complete){sessionState->Text=L"Resultado M41 coletado; nenhuma sessão Linux iniciada.";return true;}
+    return false;
+}
+void DirectXPage::RequestM41Probe() {
+    if(!sessionButton->IsEnabled||!m_main)return;
+    const auto lifecycle=m_main->GetGuestDevices().lifecycle.State();if(lifecycle.active)return;
+    sessionButton->IsEnabled=false;distributionButton->IsEnabled=false;distributionSelector->IsEnabled=false;distributionMode->IsEnabled=false;
+    acceptanceButton->IsEnabled=false;acceptancePersistenceButton->IsEnabled=false;m7Button->IsEnabled=false;lifecycleAcceptanceButton->IsEnabled=false;
+    nativeSmokeButton->IsEnabled=false;kernelBootButton->IsEnabled=false;waylandButton->IsEnabled=false;terminalCommand->IsEnabled=false;terminalSend->IsEnabled=false;
+    m_scriptedInput=true;m_acceptanceActive=true;sessionTitle->Text=L"M41 — diagnóstico nativo isolado";
+    sessionState->Text=L"Sem sessão Linux ativa. O probe pode encerrar o app; reabra para coletar.";
+    m_terminalTimer=ref new DispatcherTimer();m_terminalTimer->Interval=Windows::Foundation::TimeSpan{1000000};
+    m_terminalTimer->Tick+=ref new Windows::Foundation::EventHandler<Platform::Object^>(this,&DirectXPage::OnTerminalTick);m_terminalTimer->Start();
+    auto page=this;auto dispatcher=Dispatcher;
+    Windows::System::Threading::ThreadPool::RunAsync(ref new Windows::System::Threading::WorkItemHandler([page,dispatcher](Windows::Foundation::IAsyncAction^) {
+        using namespace moco::uwp;
+        const std::wstring local=Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+        const std::wstring package=Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data();
+        std::string detail;
+        try {
+            const auto family=Ascii(Windows::System::Profile::AnalyticsInfo::VersionInfo->DeviceFamily);
+            const auto result=RunM41(package+L"\\Assets\\LinuxElf32\\probe.elf",package+L"\\Assets\\LinuxM41\\probe.elf",local+L"\\m41-probe",family,true);
+            detail="M41: GS:0="+result.tls+"; excecao="+result.exception+"; erro="+result.error+". Exporte m41-probe.json, .state, .trace e linux-runtime.jsonl.";
+        }catch(...){diagnostics::Emit("m41","host exception; durable checkpoint preserved");detail="M41 interrompida; checkpoint preservado. Reabra o app para coletar.";}
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([page,detail](){page->sessionState->Text=L"Probe M41 encerrado; reabra antes de iniciar uma sessão.";page->acceptanceStatus->Text=ref new Platform::String(std::wstring(detail.begin(),detail.end()).c_str());}));
+    }));
+}
+void DirectXPage::OnElf32Click(Platform::Object^,RoutedEventArgs^) {RequestElf32Probe();}
+void DirectXPage::RequestElf32Probe() {
+    if(!sessionButton->IsEnabled||!m_main)return;
+    sessionButton->IsEnabled=false;distributionButton->IsEnabled=false;distributionSelector->IsEnabled=false;distributionMode->IsEnabled=false;
+    acceptanceButton->IsEnabled=false;acceptancePersistenceButton->IsEnabled=false;m7Button->IsEnabled=false;lifecycleAcceptanceButton->IsEnabled=false;
+    nativeSmokeButton->IsEnabled=false;kernelBootButton->IsEnabled=false;waylandButton->IsEnabled=false;
+    terminalCommand->IsEnabled=false;terminalSend->IsEnabled=false;m_scriptedInput=true;m_acceptanceActive=true;
+    acceptanceStatus->Text=L"Probe ELF32/TLS nativo em execução. Não inicia uma distribuição. Aguarde o relatório.";
+    m_terminalTimer=ref new DispatcherTimer();m_terminalTimer->Interval=Windows::Foundation::TimeSpan{1000000};
+    m_terminalTimer->Tick+=ref new Windows::Foundation::EventHandler<Platform::Object^>(this,&DirectXPage::OnTerminalTick);m_terminalTimer->Start();
+    auto page=this;auto dispatcher=Dispatcher;
+    Windows::System::Threading::ThreadPool::RunAsync(ref new Windows::System::Threading::WorkItemHandler([page,dispatcher](Windows::Foundation::IAsyncAction^) {
+        using namespace moco::uwp;
+        const std::wstring local=Windows::Storage::ApplicationData::Current->LocalFolder->Path->Data();
+        const std::wstring package=Windows::ApplicationModel::Package::Current->InstalledLocation->Path->Data();
+        const auto epoch=DiagnosticUi().lifecycle.load();std::string family="unknown";Elf32ProbeResult result;bool saved=false;
+        try {
+            family=Ascii(Windows::System::Profile::AnalyticsInfo::VersionInfo->DeviceFamily);
+            const auto report=local+L"\\elf32-probe.json";
+            if(!Write(report,result.Json(family)))result.error="Cannot persist initial probe report; execution cancelled";
+            else {
+                diagnostics::Emit("elf32","M40 requested; bounded native fixture; Linux i386 and glibc remain disabled");
+                result=RunElf32Probe(package+L"\\Assets\\LinuxElf32\\probe.elf",[&](const Elf32ProbeResult& value){saved=Write(report,value.Json(family));diagnostics::Flush();});
+            }
+            if(epoch!=DiagnosticUi().lifecycle.load()){result.collectionPassed=false;result.error="Lifecycle changed during probe; repeat in a fresh process";}
+            const auto logs=diagnostics::Snapshot();if(!logs.callbacks||logs.errors){result.collectionPassed=false;result.error="Diagnostic callback/file delivery failed";}
+            saved=Write(report,result.Json(family));diagnostics::Flush();
+        }catch(...){result.complete=true;result.collectionPassed=false;result.error="M40 host exception";saved=Write(local+L"\\elf32-probe.json",result.Json(family));}
+        const auto text=std::wstring(L"M40: coleta ")+(saved&&result.collectionPassed?L"concluída":L"incompleta")+L"; ELF32="+(result.arithmeticSupported?L"sim":L"não")+L"; canário GS="+(result.hostGsTlsSupported?L"sim":L"não")+L". Consulte elf32-probe.json e linux-runtime.jsonl. GS:0 Linux e exceções i386 não validados. Reinicie o app antes de outra sessão.";
+        dispatcher->RunAsync(CoreDispatcherPriority::Normal,ref new DispatchedHandler([page,text](){page->acceptanceStatus->Text=ref new Platform::String(text.c_str());}));
     }));
 }
 void DirectXPage::RequestM7Probe() {

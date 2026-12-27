@@ -49,6 +49,8 @@ MocoNativeEnter PROC FRAME
     ; RCX=entry, RDX=NativeState; initial word pointer/count are at 18h/20h.
     cmp qword ptr [rdx+28h], 0
     je native_save_stack
+    cmp qword ptr [rdx],0
+    je native_save_stack
     cmp [rdx], rsp
     je native_save_stack
     mov qword ptr [rdx+58h], 1
@@ -250,5 +252,52 @@ fs_reference_7:
     pop rax
     ret
 MocoSoftwareFsReference ENDP
+
+; A Linux alternate stack need not accommodate the Windows/C++ syscall bridge.
+; HandlerData holds a router with two {thread-id, worker-context} slots.
+PUBLIC MocoNativeDispatchEntry
+MocoNativeDispatchEntry PROC
+    mov r10,rsp
+    mov r11,[r9+38h]
+    mov r11,[r11]
+    mov rax,gs:[48h]
+    cmp [r11],rax
+    je dispatch_slot_zero
+    cmp [r11+10h],rax
+    jne dispatch_unbound
+    add r11,10h
+dispatch_slot_zero:
+    mov r11,[r11+8]
+    test r11,r11
+    jz dispatch_unbound
+    mov rax,[r11+0a0h]
+    mov r11,[r11+98h]
+    test r11,r11
+    jz dispatch_direct
+    mov rsp,r11
+    sub rsp,40h
+    mov [rsp+20h],r10
+    mov r10,gs:[08h]
+    mov [rsp+28h],r10
+    mov r10,gs:[10h]
+    mov [rsp+30h],r10
+    mov gs:[08h],r11
+    sub r11,40000h
+    mov gs:[10h],r11
+    call rax
+    mov r11,rax
+    mov r10,[rsp+28h]
+    mov gs:[08h],r10
+    mov r10,[rsp+30h]
+    mov gs:[10h],r10
+    mov rax,r11
+    mov rsp,[rsp+20h]
+    ret
+dispatch_unbound:
+    mov eax,1
+    ret
+dispatch_direct:
+    jmp rax
+MocoNativeDispatchEntry ENDP
 
 END

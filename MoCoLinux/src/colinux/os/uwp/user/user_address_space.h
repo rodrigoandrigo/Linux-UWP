@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include "elf_dynamic.h"
 namespace moco { namespace uwp {
 // Kernel file lifetime is independent of frontend descriptor numbers/offsets.
@@ -11,6 +12,7 @@ public:
     virtual ~UserMappedFile() = default;
     std::uint64_t device=0,inode=0;
     bool writable=false;
+    virtual std::string ProcPath() {return {};}
     virtual std::int64_t Size(std::uint64_t&)=0;
     virtual std::int64_t Read(std::uint64_t,void*,std::size_t)=0;
     virtual std::int64_t Write(std::uint64_t,const void*,std::size_t)=0;

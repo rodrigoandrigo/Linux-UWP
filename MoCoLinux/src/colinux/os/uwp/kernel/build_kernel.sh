@@ -25,7 +25,7 @@ cd "$build"
     --disable DEBUG_INFO --disable DEBUG_INFO_DWARF4 --enable DEBUG_INFO_NONE \
     --enable PRINTK --enable PROC_FS --enable SYSFS --enable MINIX_FS \
     --enable EVENTFD --enable TIMERFD --enable EPOLL --enable MEMFD_CREATE --enable FILE_LOCKING \
-    --enable INOTIFY_USER --enable SIGNALFD
+    --enable NAMESPACES --enable IPC_NS --enable SYSVIPC --enable POSIX_MQUEUE --enable INOTIFY_USER --enable SIGNALFD --enable FUSE_FS --disable FUSE_PASSTHROUGH --disable CUSE --disable VIRTIO_FS
 make -f "$source/Makefile" ARCH=lkl CC=gcc HOSTCC=gcc olddefconfig
 grep -q '^CONFIG_64BIT=y$' .config
 grep -q '^CONFIG_EVENTFD=y$' .config
@@ -37,6 +37,11 @@ grep -q '^CONFIG_MEMFD_CREATE=y$' .config
 grep -q '^CONFIG_FILE_LOCKING=y$' .config
 grep -q '^CONFIG_INOTIFY_USER=y$' .config
 grep -q '^CONFIG_SIGNALFD=y$' .config
+grep -q '^CONFIG_SYSVIPC=y$' .config
+grep -q '^CONFIG_NAMESPACES=y$' .config
+grep -q '^CONFIG_IPC_NS=y$' .config
+grep -q '^CONFIG_POSIX_MQUEUE=y$' .config
+grep -q '^CONFIG_FUSE_FS=y$' .config
 grep -q '^CONFIG_FAT_FS=y$' .config
 grep -q '^CONFIG_MSDOS_FS=y$' .config
 grep -q '^CONFIG_VFAT_FS=y$' .config

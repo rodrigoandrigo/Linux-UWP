@@ -1,0 +1,6 @@
+Alpine Linux 3.25.1 minirootfs, native x86_64, from https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.1-x86_64.tar.gz
+Archive SHA256: B1382140C8E6C1B83D2AA7A1E2F1EA96D049110E9E75F79EA64AF63EC0FA5A53
+Vendor package versions and licenses are recorded in rootfs.json. Alpine source
+recipes and patches: https://gitlab.alpinelinux.org/alpine/aports/-/tree/3.25-stable
+Upstream musl loader is preserved under /usr/lib/moco. The active interpreter is
+the existing Linux-UWP musl 1.2.6 port; no machine emulator is included.

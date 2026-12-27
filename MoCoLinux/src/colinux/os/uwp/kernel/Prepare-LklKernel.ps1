@@ -55,7 +55,7 @@ if ($UseGit) {
         'drivers\input\serio\serio.c', 'drivers\hid\hid-generic.c', 'drivers\hwmon\hwmon.c',
         'arch\x86\include\uapi\asm\unistd.h', 'arch\x86\tools\relocs.c',
         'fs\signalfd.c', 'fs\notify\inotify\inotify_user.c',
-        'fs\fat\inode.c', 'fs\ntfs3\super.c', 'fs\nls\nls_utf8.c')
+        'fs\fat\inode.c', 'fs\ntfs3\super.c', 'fs\nls\nls_utf8.c', 'fs\fuse\dev.c')
     if ((Test-Path -LiteralPath $marker) -and (Get-Content -LiteralPath $marker -Raw).Trim() -ne $pin.revision) {throw 'Existing LKL source revision differs from source.lock.json.'}
     $needArchive=!(Test-Path -LiteralPath $marker) -or @($requiredDrivers | Where-Object {!(Test-Path -LiteralPath (Join-Path $source $_))}).Count -gt 0
     if ($needArchive -and -not (Test-Path -LiteralPath $archive)) {

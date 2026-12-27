@@ -1,5 +1,10 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "kernel_boot.h"
+#include "../user/elf32_probe.h"
+#include "../user/m41_probe.h"
+#include "distribution_catalog.h"
+#include "lkl_host_api.h"
+#include "lkl_host_ops.h"
 #include "elf_exec.h"
 #include "../user/user_devices.h"
 #include <cstdio>
@@ -8,6 +13,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <set>
 #include "desktop_probe.h"
 #include "desktop_recovery.h"
 #include "m7_probe.h"
@@ -15,14 +21,173 @@
 #include "acceptance_disk.h"
 #include "../user/diagnostic_files.h"
 #include "../user/dashboard_collection.h"
+#include "foot_probe.h"
+namespace {
+struct TlsProbe {lkl_tls_key* key=nullptr;std::atomic<unsigned> callbacks{0},wrongThread{0},notCleared{0};DWORD owner=0;};
+void TlsProbeDestructor(void* data){auto& p=*static_cast<TlsProbe*>(data);++p.callbacks;if(p.owner!=GetCurrentThreadId())++p.wrongThread;if(moco::uwp::kernel::HostOperations()->tls_get(p.key))++p.notCleared;}
+// Host-only fault decorator: real writes/flushes still run, then return EIO.
+// It exercises VFS error propagation without touching physical devices.
+class FlushErrorStorage final:public moco::uwp::ExternalStorage {
+    std::shared_ptr<ExternalStorage> source_;
+public:
+    explicit FlushErrorStorage(std::shared_ptr<ExternalStorage> source):source_(std::move(source)){}
+    std::int64_t Initialize()override{return source_->Initialize();}
+    void Suspend(bool value)override{source_->Suspend(value);}
+    void Finish()override{source_->Finish();}
+    bool Writable()const override{return source_->Writable();}
+    std::int64_t List(std::uint64_t id,std::vector<moco::uwp::ExternalItem>& out)override{return source_->List(id,out);}
+    std::int64_t Lookup(std::uint64_t id,const std::string& name,moco::uwp::ExternalItem& out)override{return source_->Lookup(id,name,out);}
+    std::int64_t Attr(std::uint64_t id,moco::uwp::ExternalItem& out)override{return source_->Attr(id,out);}
+    std::int64_t Open(std::uint64_t id,std::uint64_t& handle,unsigned flags=0)override{return source_->Open(id,handle,flags);}
+    std::int64_t Read(std::uint64_t handle,std::uint64_t offset,std::uint32_t size,std::vector<unsigned char>& out)override{return source_->Read(handle,offset,size,out);}
+    std::int64_t Write(std::uint64_t handle,std::uint64_t offset,const unsigned char* bytes,std::uint32_t size)override{return source_->Write(handle,offset,bytes,size);}
+    std::int64_t Resize(std::uint64_t id,std::uint64_t handle,std::uint64_t size)override{return source_->Resize(id,handle,size);}
+    std::int64_t Create(std::uint64_t id,const std::string& name,bool directory,moco::uwp::ExternalItem& out)override{return source_->Create(id,name,directory,out);}
+    std::int64_t Remove(std::uint64_t id,const std::string& name,bool directory)override{return source_->Remove(id,name,directory);}
+    std::int64_t Rename(std::uint64_t id,const std::string& name,std::uint64_t parent,const std::string& to,bool exclusive)override{return source_->Rename(id,name,parent,to,exclusive);}
+    std::int64_t Flush(std::uint64_t handle)override{const auto error=source_->Flush(handle);return error?error:-5;}
+    std::int64_t FlushAll()override{const auto error=source_->FlushAll();return error?error:-5;}
+    void Close(std::uint64_t handle)override{source_->Close(handle);}
+    moco::uwp::ExternalStats Stats()const override{return source_->Stats();}
+};
+}
 int wmain(int argc, wchar_t** argv)
 {
+    if(argc==2 && std::wstring(argv[1])==L"host-tls"){
+        auto ops=moco::uwp::kernel::HostOperations();bool passed=true;
+        for(unsigned round=0;round<32;++round){
+            TlsProbe normal;normal.key=ops->tls_alloc(TlsProbeDestructor);if(!normal.key)return 1;
+            std::thread thread([&]{normal.owner=GetCurrentThreadId();ops->tls_set(normal.key,&normal);if(ops->tls_get(normal.key)!=&normal)++normal.notCleared;});thread.join();
+            passed=passed && normal.callbacks==1 && !normal.wrongThread && !normal.notCleared;ops->tls_free(normal.key);
+            TlsProbe deleted;deleted.key=ops->tls_alloc(TlsProbeDestructor);if(!deleted.key)return 1;
+            std::atomic<bool> ready{false},done{false};std::thread live([&]{deleted.owner=GetCurrentThreadId();ops->tls_set(deleted.key,&deleted);ready.store(true);while(!done.load())std::this_thread::yield();});
+            while(!ready.load())std::this_thread::yield();ops->tls_free(deleted.key);done.store(true);live.join();passed=passed && !deleted.callbacks && !deleted.wrongThread;
+        }
+        std::printf("HOST_TLS pthread-compatible destruction/reset/key-delete and 64 thread exits %s\n",passed?"PASS":"FAIL");return passed?0:1;
+    }
+    if(argc==2 && std::wstring(argv[1])==L"host-identities"){
+        struct Probe {lkl_host_operations* ops=nullptr;std::atomic<bool> done{false};lkl_thread_t self=0;};
+        auto ops=moco::uwp::kernel::HostOperations();std::array<Probe,128> probes;std::array<lkl_thread_t,128> ids{};std::set<lkl_thread_t> unique;bool passed=true;
+        for(unsigned i=0;i<128;++i){probes[i].ops=ops;ids[i]=ops->thread_create([](void* value){auto& p=*static_cast<Probe*>(value);p.self=p.ops->thread_self();p.done.store(true);},&probes[i]);if(!ids[i])return 1;while(!probes[i].done.load())std::this_thread::yield();passed=passed && ids[i]==probes[i].self && unique.insert(ids[i]).second;}
+        for(const auto id:ids)passed=ops->thread_join(id)==0 && passed;
+        for(unsigned i=0;i<128;++i){lkl_thread_t id=0;std::thread host([&]{id=ops->thread_self();});host.join();passed=passed && id && unique.insert(id).second;}
+        std::printf("HOST_IDENTITIES created/self match, deferred joins and 256 unique thread tokens %s\n",passed?"PASS":"FAIL");return passed?0:1;
+    }
     wchar_t diagnosticPath[32768]{};
     const auto diagnosticLength=GetEnvironmentVariableW(L"MOCO_DIAGNOSTIC_LOG",diagnosticPath,32768);
     if(diagnosticLength && diagnosticLength<32768) {
         if(!moco::uwp::diagnostics::Open(diagnosticPath)) return 4;
         moco::uwp::diagnostics::SetCallback([](const std::string&) {});
         moco::uwp::diagnostics::Correlate("host-component-validation");
+    }
+    if(argc==3&&std::wstring(argv[1])==L"m41-collect"){
+        moco::uwp::M41Result r;const auto ok=moco::uwp::CollectM41(argv[2],moco::uwp::m41detail::ProcessRun(),r);
+        std::printf("M41 COLLECT valid=%u; complete=%u; recovered=%u; new_opening=%u\n",ok,r.complete,r.recovered,r.collected);return ok?0:2;
+    }
+    if(argc==5&&(std::wstring(argv[1])==L"m41-probe"||std::wstring(argv[1])==L"m41-tls"||std::wstring(argv[1])==L"m41-tls-blocked")){
+        const auto mode=std::wstring(argv[1]);const auto r=moco::uwp::RunM41(argv[2],argv[3],argv[4],"Windows.Desktop.Component",mode==L"m41-probe",mode==L"m41-tls-blocked");
+        std::printf("M41 complete=%u; baseline=%u; tls=%s; exception=%s; recovered=%u; error=%s\n",r.complete,r.baseline,r.tls.c_str(),r.exception.c_str(),r.recovered,r.error.c_str());return r.complete&&r.error=="none"?0:2;
+    }
+    if(argc==4&&(std::wstring(argv[1])==L"elf32-probe"||std::wstring(argv[1])==L"elf32-inspect")){
+        bool saved=false;moco::uwp::Elf32ProbeResult initial;if(!moco::uwp::diagnostics::WriteAtomic(argv[3],initial.Json("Windows.Desktop.Component")))return 3;
+        const auto result=moco::uwp::RunElf32Probe(argv[2],[&](const moco::uwp::Elf32ProbeResult& value){saved=moco::uwp::diagnostics::WriteAtomic(argv[3],value.Json("Windows.Desktop.Component"));moco::uwp::diagnostics::Flush();},std::wstring(argv[1])==L"elf32-inspect");
+        std::printf("ELF32 complete=%u; collection=%u; arithmetic=%u; host_gs_tls=%u; host64_guard=%u; i386_exception_recovery=0; linux_i386_ready=0; saved=%u\n",result.complete,result.collectionPassed,result.arithmeticSupported,result.hostGsTlsSupported,result.hostGuardPassed,saved);
+        return saved&&result.complete&&result.collectionPassed?0:2;
+    }
+    if(argc==6&&std::wstring(argv[1])==L"distribution-check"){
+        using namespace moco::uwp::kernel;
+        const std::wstring mode=argv[5];if(mode!=L"console"&&mode!=L"graphical")return 2;
+        std::vector<DistributionEntry> entries;if(!LoadDistributionCatalog(argv[2],argv[3],entries))return 2;
+        for(const auto& e:entries)if(std::wstring(e.id.begin(),e.id.end())==argv[4]){
+            const auto why=DistributionBlocker(e,mode==L"graphical");
+            if(!why.empty()){std::printf("DISTRIBUTION BLOCKED id=%s; reason=%s\n",e.id.c_str(),why.c_str());return 4;}
+            if(!VerifyDistributionImage(e)){std::printf("DISTRIBUTION HASH_MISMATCH id=%s\n",e.id.c_str());return 5;}
+            std::printf("DISTRIBUTION READY id=%s; mode=%ls; home=%s; no_kernel_boot=1\n",e.id.c_str(),mode.c_str(),e.homePolicy.c_str());return 0;
+        }
+        return 3;
+    }
+    if(argc==9&&std::wstring(argv[1])==L"desktop-rootfs"){
+        moco::uwp::kernel::RootfsOptions root;moco::uwp::kernel::DataVolume home;home.path=argv[8];home.filesystem="minix";home.readOnly=false;
+        DesktopProbeOptions options;options.rootfs=&root;options.homeVolume=&home;
+        wchar_t* parameters[]={argv[0],const_cast<wchar_t*>(L"desktop"),argv[2],argv[3],argv[4],argv[5],argv[6],argv[7]};return DesktopProbe(8,parameters,options);
+    }
+    if(argc==4&&std::wstring(argv[1])==L"rootfs-import"){
+        moco::uwp::UserDevices devices;devices.CloseConsoleInput();moco::uwp::kernel::RootfsOptions root;root.console=std::wstring(argv[1])==L"rootfs-console";root.prepare=true;root.bundlePath=argv[3];
+        const auto r=moco::uwp::kernel::RunLinuxSession(devices,argv[2],nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&root);
+        std::printf("ROOTFS_IMPORT status=%lld; import=%lld; unmount=%lld; flush=%lld\n",static_cast<long long>(r.status),static_cast<long long>(r.rootfsStatus),static_cast<long long>(r.unmount),static_cast<long long>(r.diskFlush));return r.status?1:0;
+    }
+    if(argc==6&&(std::wstring(argv[1])==L"rootfs-script"||std::wstring(argv[1])==L"rootfs-console")){
+        FILE* file=nullptr;if(_wfopen_s(&file,argv[3],L"rb")||!file)return 2;std::array<char,65537> bytes{};const auto size=std::fread(bytes.data(),1,bytes.size(),file);const bool bad=std::ferror(file)!=0;std::fclose(file);if(bad||size>65536)return 2;
+        moco::uwp::UserDevices devices;devices.FeedConsole(std::string(bytes.data(),size));devices.CloseConsoleInput();moco::uwp::kernel::RootfsOptions root;root.console=std::wstring(argv[1])==L"rootfs-console";
+        moco::uwp::kernel::DataVolume home;home.path=argv[4];home.filesystem="minix";home.readOnly=false;moco::uwp::kernel::GraphicsBundle graphics;
+        const bool withGraphics=std::wstring(argv[5])!=L"-";if(withGraphics&&moco::uwp::kernel::LoadHostGraphicsBundle(argv[5],graphics))return 3;
+        const auto r=moco::uwp::kernel::RunLinuxSession(devices,argv[2],nullptr,nullptr,nullptr,nullptr,withGraphics?&graphics:nullptr,&home,&root);
+        std::printf("%sROOTFS status=%lld; exit=%u; root=%lld; unroot=%lld; home=%lld; home_unmount=%lld; flush=%lld; signal=%u; fault=%x\n",devices.TakeConsoleOutput().c_str(),static_cast<long long>(r.status),r.terminalExit,static_cast<long long>(r.rootfsStatus),static_cast<long long>(r.rootfsUnmount),static_cast<long long>(r.dataMount),static_cast<long long>(r.dataUnmount),static_cast<long long>(r.diskFlush),r.terminalSignal,r.terminalFaultCode);return r.status?1:static_cast<int>(r.terminalExit);
+    }
+    if(argc>1 && (std::wstring(argv[1])==L"foot" || std::wstring(argv[1])==L"foot-m25" || std::wstring(argv[1])==L"foot-m26"))return FootProbe(argc,argv);
+    if(argc==3 && std::wstring(argv[1])==L"usb-provider") {
+        auto storage=moco::uwp::CreateExternalStorageFixture(argv[2]);
+        const auto check=[&]()->bool {
+            if(storage->Initialize())return false;
+            std::vector<moco::uwp::ExternalItem> roots;
+            if(storage->List(1,roots) || roots.size()!=1 || roots[0].name!="test-drive")return false;
+            const auto parent=roots[0].id;moco::uwp::ExternalItem item;
+            for(const auto name:{"..",".","../pattern.bin","subdir/pattern.bin","C:pattern.bin","\\pattern.bin"})
+                if(storage->Lookup(parent,name,item)!=-22)return false;
+            if(storage->Lookup(parent,"hidden.exe",item)!=-2 || storage->Lookup(parent,"missing.txt",item)!=-2)return false;
+            if(storage->Lookup(parent,"pattern.bin",item) || item.size!=262181)return false;
+            std::uint64_t handle=0;if(storage->Open(item.id,handle))return false;
+            moco::uwp::UserDevices devices;devices.lifecycle.Begin();devices.SetExternalStorage(storage);
+            std::vector<unsigned char> bytes;
+            if(storage->Read(handle,262180,65536,bytes)!=1 || bytes.size()!=1)return false;
+            if(storage->Read(handle,262181,64,bytes)!=0 || !bytes.empty())return false;
+            if(storage->Read(handle,0,65537,bytes)!=-22)return false;
+            devices.SuspendSession();if(storage->Read(handle,0,1,bytes)!=-4)return false;
+            devices.ResumeSession();if(storage->Read(handle,0,1,bytes)!=1 || bytes[0]!=3)return false;
+            storage->Close(handle);if(storage->Read(handle,0,1,bytes)!=-9)return false;
+            std::vector<std::uint64_t> handles;
+            for(unsigned i=0;i<256;++i){if(storage->Open(item.id,handle))return false;handles.push_back(handle);}
+            if(storage->Open(item.id,handle)!=-24)return false;
+            const auto token=devices.SuspendSession();for(const auto opened:handles)storage->Close(opened);devices.CancelSuspendSession(token);
+            if(storage->Open(item.id,handle))return false;storage->Close(handle);
+            devices.lifecycle.End();
+            auto empty=moco::uwp::CreateExternalStorageFixture(std::wstring(argv[2])+L"\\test-drive\\subdir");
+            if(empty->Initialize())return false;const auto emptyError=empty->List(1,roots);empty->Finish();if(emptyError || !roots.empty())return false;
+            auto missing=moco::uwp::CreateExternalStorageFixture(std::wstring(argv[2])+L"\\no-such-root");
+            if(missing->Initialize())return false;const auto missingError=missing->List(1,roots);missing->Finish();if(missingError!=-2)return false;
+            return true;
+        };
+        const auto passed=check();storage->Finish();
+        std::printf("USB_PROVIDER traversal/filter/EOF/limits/suspend/resume/close=%s; fixture=1\n",passed?"PASS":"FAIL");return passed?0:1;
+    }
+    if(argc==3 && std::wstring(argv[1])==L"usb-write-provider") {
+        auto storage=moco::uwp::CreateExternalStorageFixture(argv[2],true);
+        const auto check=[&]()->bool {
+            if(storage->Initialize()){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}moco::uwp::ExternalItem drive,item;
+            if(storage->Lookup(1,"test-drive",drive)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            for(const auto name:{"../escape.txt","a:b.txt","trailing.txt ","CON.txt","a?.txt"})if(storage->Create(drive.id,name,false,item)!=-22){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Create(1,"root.txt",false,item)!=-30 || storage->Create(drive.id,"hidden.exe",false,item)!=-13){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Lookup(drive.id,"readonly.txt",item)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}std::uint64_t handle=0;if(storage->Open(item.id,handle,2)!=-13){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Lookup(drive.id,"locked.txt",item)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}const auto sharing=storage->Open(item.id,handle,2);if(sharing!=-16 && sharing!=-13){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Create(drive.id,"provider.txt",false,item)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            const auto id=item.id;if(storage->Create(drive.id,"provider.txt",false,item)!=-17){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Open(id,handle,2)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}const unsigned char data[]={3,9,27,81};
+            moco::uwp::UserDevices devices;devices.lifecycle.Begin();devices.SetExternalStorage(storage);
+            devices.SuspendSession();if(storage->Write(handle,0,data,4)!=-4 || storage->Resize(id,handle,1)!=-4){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->FlushAll()){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}devices.ResumeSession();
+            if(storage->Write(handle,0,data,4)!=4 || storage->Flush(handle)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Write(handle,UINT64_MAX,data,4)!=-22 || storage->Write(handle,0,data,65537)!=-22){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Resize(id,handle,8)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}std::vector<unsigned char> bytes;
+            if(storage->Read(handle,0,8,bytes)!=8 || bytes[0]!=3 || bytes[3]!=81 || bytes[4] || bytes[7]){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Remove(drive.id,"provider.txt",false)!=-16){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            const auto token=devices.SuspendSession();if(storage->Flush(handle)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}storage->Close(handle);devices.CancelSuspendSession(token);
+            if(storage->Open(id,handle)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}if(storage->Write(handle,0,data,4)!=-9){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}storage->Close(handle);
+            if(storage->Remove(drive.id,"provider.txt",false)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Create(drive.id,"provider.txt",false,item) || item.id==id){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            if(storage->Remove(drive.id,"provider.txt",false)){std::printf("FAIL usb-provider line=%d\n",__LINE__);return false;}
+            devices.lifecycle.End();return true;
+        };
+        const bool passed=check();storage->Finish();std::printf("USB_WRITE_PROVIDER permissions/sharing/invalid-names/limits/suspend/flush/recreate=%s; fixture=1\n",passed?"PASS":"FAIL");return passed?0:1;
     }
     if(argc>1 && std::wstring(argv[1])==L"m7") {
         if(argc!=6) return 2;
@@ -222,7 +387,7 @@ int wmain(int argc, wchar_t** argv)
                 } else if(stage==20 && has("client-red: configure 440x320 ack") && has("client-red: key 30 0") && has("client-red: wheel")) {
                     click(0,600,250); stage=3;
                 } else if(stage==3 && has("client-blue: button 272 1")) {
-                    key('B',true);key('B',false);key(16,true); devices.PushInput({Input::Kind::FocusLost,0,0,0,false});key('R',true);key('R',false);stage=4;
+                    key('B',true);key('B',false);key(16,true); devices.PushInput({Input::Kind::FocusLost,0,0,0,false});click(0,600,250);key('R',true);key('R',false);stage=4;
                 } else if(stage==4 && has("client-blue: configure 1280x720 ack") && has("client-blue: key 48 0") && has("client-blue: key 42 0")) {
                     key('Q',true);key('Q',false);stage=5;
                 } else if(stage==5 && has("client-blue: disconnected")) { click(0,150,200);stage=6;
@@ -258,11 +423,21 @@ int wmain(int argc, wchar_t** argv)
             unsigned(linked.bytes==std::vector<unsigned char>{0xa5} && linked.sites==std::vector<std::uint64_t>{0xdeadbeef}));
         return status?3:0;
     }
-    if (argc > 1 && (std::wstring(argv[1]) == L"script" || std::wstring(argv[1])==L"script-musl" || std::wstring(argv[1])==L"script-volume")) {
-        const bool withMusl=std::wstring(argv[1])==L"script-musl";
+    if (argc > 1 && (std::wstring(argv[1]) == L"script" || std::wstring(argv[1])==L"script-busybox" || std::wstring(argv[1])==L"script-musl" || std::wstring(argv[1])==L"script-graphics" || std::wstring(argv[1])==L"script-volume" || std::wstring(argv[1])==L"script-usb" || std::wstring(argv[1])==L"script-usb-write" || std::wstring(argv[1])==L"script-usb-checkpoint" || std::wstring(argv[1])==L"script-usb-flush-error")) {
+        const bool withBusybox=std::wstring(argv[1])==L"script-busybox";
+        const bool withGraphics=std::wstring(argv[1])==L"script-graphics";
+        const bool withMusl=withGraphics || std::wstring(argv[1])==L"script-musl";
         const bool withVolume=std::wstring(argv[1])==L"script-volume";
-        if (argc != (withVolume?7:withMusl?6:4)) { std::puts("usage: kernel_boot_probe script image commands-file [musl-elf musl-profile for script-musl]"); return 2; }
+        const bool usbCheckpoint=std::wstring(argv[1])==L"script-usb-checkpoint";
+        const bool usbFlushError=std::wstring(argv[1])==L"script-usb-flush-error";
+        const bool usbWrite=usbCheckpoint || usbFlushError || std::wstring(argv[1])==L"script-usb-write";
+        const bool withUsb=usbWrite || std::wstring(argv[1])==L"script-usb";
+        if (argc != (withBusybox?5:withGraphics?7:withUsb?5:withVolume?7:withMusl?6:4)) { std::puts("usage: kernel_boot_probe script image commands-file [musl-elf musl-profile for script-musl]"); return 2; }
         moco::uwp::kernel::ExecImage interpreter;
+        moco::uwp::kernel::GraphicsBundle graphics;
+        moco::uwp::kernel::ExecImage busybox;
+        if(withBusybox){const auto error=moco::uwp::kernel::LoadHostExecPackage(argv[4],(std::wstring(argv[4])+L".moco").c_str(),busybox);if(error)return 3;}
+        if(withGraphics){const auto error=moco::uwp::kernel::LoadHostGraphicsBundle(argv[6],graphics);if(error)return 3;}
         if(withMusl) { const auto error=moco::uwp::kernel::LoadHostExecPackage(argv[4],argv[5],interpreter); if(error) { std::printf("MUSL validation=%lld\n",static_cast<long long>(error)); return 3; } }
         std::FILE* file = nullptr;
         if (_wfopen_s(&file, argv[3], L"rb") || !file) return 2;
@@ -276,7 +451,23 @@ int wmain(int argc, wchar_t** argv)
         devices.CloseConsoleInput();
         moco::uwp::kernel::DataVolume volume;
         if(withVolume){volume.path=argv[4];const std::wstring type(argv[5]);volume.filesystem.clear();for(const auto ch:type){if(ch>127)return 2;volume.filesystem.push_back(static_cast<char>(ch));}const std::wstring mode(argv[6]);if(mode!=L"ro" && mode!=L"rw")return 2;volume.readOnly=mode==L"ro";}
-        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2],nullptr,nullptr,nullptr,withMusl?&interpreter:nullptr,nullptr,withVolume?&volume:nullptr);
+        if(withUsb)devices.SetExternalStorage(moco::uwp::CreateExternalStorageFixture(argv[4],usbWrite));
+        if(usbFlushError)devices.SetExternalStorage(std::make_shared<FlushErrorStorage>(devices.GetExternalStorage()));
+        std::atomic<bool> finished{false};bool checkpointPassed=false;std::thread controller;
+        if(usbCheckpoint)controller=std::thread([&]{
+            const auto deadline=GetTickCount64()+15000;
+            while(!finished.load() && GetTickCount64()<deadline){
+                const auto state=devices.lifecycle.State();if(state.active && state.registered==16){
+                    const auto token=devices.SuspendSession();checkpointPassed=token && devices.lifecycle.Wait(token,15000);
+                    devices.ResumeSession();return;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        });
+        const auto result = moco::uwp::kernel::RunLinuxSession(devices, argv[2],nullptr,nullptr,withBusybox?&busybox:nullptr,withMusl?&interpreter:nullptr,withGraphics?&graphics:nullptr,withVolume?&volume:nullptr);
+        finished.store(true);if(controller.joinable())controller.join();if(usbCheckpoint)std::printf("USB_CHECKPOINT passed=%u; pauses=%llu; resumes=%llu\n",unsigned(checkpointPassed),static_cast<unsigned long long>(devices.lifecycle.State().pauses),static_cast<unsigned long long>(devices.lifecycle.State().resumes));
+        if(withUsb){const auto stats=devices.GetExternalStorage()->Stats();std::printf("USB_NAMESPACE mount=%lld; unmount=%lld; fixture=%u; roots=%u; bytes=%llu; errors=%llu\n",static_cast<long long>(result.usbMount),static_cast<long long>(result.usbUnmount),unsigned(stats.fixture),stats.roots,static_cast<unsigned long long>(stats.bytes),static_cast<unsigned long long>(stats.errors));if(usbWrite)std::printf("USB_WRITE written=%llu; flushes=%llu; mutations=%llu\n",static_cast<unsigned long long>(stats.written),static_cast<unsigned long long>(stats.flushes),static_cast<unsigned long long>(stats.mutations));}
+
         if(withVolume)std::printf("DATA_VOLUME filesystem=%s; readonly=%u; mount=%lld; unmount=%lld\n",result.dataFilesystem.c_str(),unsigned(result.dataReadOnly),static_cast<long long>(result.dataMount),static_cast<long long>(result.dataUnmount));
         std::printf("%s", devices.TakeConsoleOutput().c_str());
         std::printf("SCRIPT status=%lld; exit=%u; exec=%llu; mount=%lld; unmount=%lld; sync=%lld; flush=%lld; signal=%u; resumes=%llu; yields=%llu; fs_repairs=%llu; vm_copy_bytes=%llu; vm_peak_snapshot_bytes=%llu\n",
@@ -286,7 +477,7 @@ int wmain(int argc, wchar_t** argv)
             static_cast<unsigned long long>(result.terminalResumes),static_cast<unsigned long long>(result.terminalYields),
             static_cast<unsigned long long>(result.terminalTlsRecoveries),
             static_cast<unsigned long long>(result.vmSnapshotBytes),static_cast<unsigned long long>(result.vmPeakSnapshotBytes));
-        return result.status ? 1 : static_cast<int>(result.terminalExit);
+        return result.status || (usbCheckpoint && !checkpointPassed) ? 1 : static_cast<int>(result.terminalExit);
     }
     if (argc > 1 && std::wstring(argv[1]) == L"install") {
         if (argc != 6) { std::puts("usage: kernel_boot_probe install image elf profile name"); return 2; }

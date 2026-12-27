@@ -1,0 +1,72 @@
+{
+  "Schema": "moco-distribution-catalog-v1",
+  "Milestone": "M39",
+  "NativeArchitecture": "x86_64",
+  "NativeLibc": "musl",
+  "I386Backend": false,
+  "GlibcIntegration": false,
+  "OriginalX11Desktop": false,
+  "MachineEmulation": false,
+  "ConsolePty": true,
+  "AppWayland": true,
+  "PerDistributionRoot": true,
+  "HomePolicies": [
+    "shared",
+    "private"
+  ],
+  "LocalCatalog": "Distributions/catalog.tsv",
+  "Sources": [
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml",
+      "Sha256": "FFDFA0F335D7773B30ECDF54F8BB74A9DD521FC72F91AA995F4A24F3EAC6C457"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml.cpp",
+      "Sha256": "6602AD0927B73D1E96D5AE8D5B455F39EC2AF3D8B6511558F8740E59BCB212A7"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml.h",
+      "Sha256": "7E5178BE3262A1F06D090A24BC3C6267AAE943A90163E0953C0741B2A8B5C692"
+    },
+    {
+      "Path": "Linux-Xbox/Linux-Xbox.vcxproj",
+      "Sha256": "7BBCF35D88B67FBCFDF24B58B264E974D5684B26133FFC70759E8F38C4E15D85"
+    },
+    {
+      "Path": "Linux-Xbox/tools/inspect_distribution.py",
+      "Sha256": "FF2049AD9B0CB78A4008BE138241346DDD0A7EDD96FCBC299C7A031D5D4D0DA1"
+    },
+    {
+      "Path": "Linux-Xbox/tools/distribution_catalog.py",
+      "Sha256": "AD1B38F422924F99C50C696BEED9571A487400DB78FD7F275BE96C6CACF32E78"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-DistributionCatalog.py",
+      "Sha256": "6835C543A0399F306D431A6E6E415411637608A026A6E2EFD0C52BFEA38D60BA"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-DistributionRootfs.ps1",
+      "Sha256": "7E437A78C80FB72812E3B2CEE240159333D7E319FDAD154721F73A4373E85F58"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/distribution_catalog.h",
+      "Sha256": "5001BF91ABE753AD2A1A6D25F387531DA7CB03F6A872A1D0164B6704FD65C950"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/rootfs.h",
+      "Sha256": "FAACE9D0DCE9EBDABD18D04B247601D50643E7BAEEB5DC43F02267D386A5B1D4"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.cpp",
+      "Sha256": "7FBEEC2F31BE407717D3DC13736AC7BD8A74559DB7A200789964B0E204285CDE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot_probe.cpp",
+      "Sha256": "ADC64F9208F9CDF0CE8846100A5A61AA8A6EDDDF8263EA9AF06FE48B68C5A341"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/terminal.c",
+      "Sha256": "4063ECDEBD2587F73558BA9CFC5AD9FF4E9298E2C9000F24BF3858063708A3E3"
+    }
+  ]
+}

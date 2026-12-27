@@ -1,0 +1,92 @@
+{
+  "Schema": "moco-distribution-rootfs-v1",
+  "Milestone": "M38",
+  "Distribution": "Alpine 3.25.1",
+  "NativeX64": true,
+  "SameLkl": true,
+  "MachineEmulation": false,
+  "PersistentRoot": true,
+  "ExistingHomePreserved": true,
+  "SafeImport": true,
+  "ProfileSiteLimit": 8192,
+  "VforkParentWait": true,
+  "VforkSharedMemory": false,
+  "Launcher": "Iniciar distribuicao",
+  "RootImage": "linux-rootfs-alpine.img",
+  "HomeImage": "linux-home.img",
+  "RuntimeOverlay": "existing ported musl 1.2.6 loader, vendor loader retained",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/rootfs.cpp",
+      "Sha256": "497C2897600CC186A4E10996D5B5EC4F17E708DD19C3472D7CDD59AFD953C56F"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/rootfs.h",
+      "Sha256": "FAACE9D0DCE9EBDABD18D04B247601D50643E7BAEEB5DC43F02267D386A5B1D4"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.cpp",
+      "Sha256": "7FBEEC2F31BE407717D3DC13736AC7BD8A74559DB7A200789964B0E204285CDE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot.h",
+      "Sha256": "32E0AABA40F3EA4462ABA72C6CFEC613CAB4F6859A2A0723CB3541E06C9FD64D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot_probe.cpp",
+      "Sha256": "ADC64F9208F9CDF0CE8846100A5A61AA8A6EDDDF8263EA9AF06FE48B68C5A341"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/desktop_probe.h",
+      "Sha256": "768907CF803A43E0EA19B2EAA8D3A07D1AD7E9558EDB094B62D6A9B322EC41F2"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/build-host.cmd",
+      "Sha256": "F42E51B8C66D3C0A65AADFFAFABBC369940C89AA583DADA5BD007CECA80B5689"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_disk.cpp",
+      "Sha256": "337FD65BB1E95A7A4A282D5924FA15E6A9759D2B10BE93696DB48260B5E71C5A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_disk.h",
+      "Sha256": "EFF035DF9FE92AAAD1E9E5EB3E754C086A2CC462AA75FCE74CEE852EAB5B3DEE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/elf_exec.cpp",
+      "Sha256": "4D884616A23A788E837137574F7C8FD3B21C98FEF07DD0F727D5CF1A211AB0D1"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/elf_dynamic.cpp",
+      "Sha256": "58B6BA2AB057ACDBB37F6CB807DF13DCF12F87A0896EFA87B1B0B4C843AD059D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/New-ExecProfile.ps1",
+      "Sha256": "85D1B0E6BA4DCD0C3309A865DB8DE5E135A88AB6F7F2DA04CFD339F21D7FC9AD"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml",
+      "Sha256": "FFDFA0F335D7773B30ECDF54F8BB74A9DD521FC72F91AA995F4A24F3EAC6C457"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml.cpp",
+      "Sha256": "6602AD0927B73D1E96D5AE8D5B455F39EC2AF3D8B6511558F8740E59BCB212A7"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml.h",
+      "Sha256": "7E5178BE3262A1F06D090A24BC3C6267AAE943A90163E0953C0741B2A8B5C692"
+    },
+    {
+      "Path": "Linux-Xbox/Linux-Xbox.vcxproj",
+      "Sha256": "7BBCF35D88B67FBCFDF24B58B264E974D5684B26133FFC70759E8F38C4E15D85"
+    },
+    {
+      "Path": "Linux-Xbox/tools/prepare_rootfs.py",
+      "Sha256": "9B7412BE7BE233FE055B207BDADAE0D8432A0AB6A108FE553D016FDB9730607E"
+    }
+  ]
+}

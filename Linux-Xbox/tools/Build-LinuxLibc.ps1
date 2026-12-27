@@ -59,6 +59,10 @@ foreach ($directory in @('src\thread\x86_64','src\signal\x86_64','src\process\x8
         if ($text -ne $original) { [IO.File]::WriteAllText($_.FullName,$text,[Text.UTF8Encoding]::new($false)) }
     }
 }
+& C:/msys64/ucrt64/bin/python.exe -X utf8 (Join-Path $moco 'src/colinux/os/uwp/user/programs/prepare_musl_fork.py') $source
+if($LASTEXITCODE){throw 'Musl fork helper preparation failed'}
+# M30 keeps musl's netlink cookie ABI while collecting joinable helpers.
+Copy-Item (Join-Path $moco 'src/colinux/os/uwp/user/programs/moco_mq_notify.c') (Join-Path $source 'src/mq/mq_notify.c') -Force
 $env:MOCO_MUSL_ROOT = $moco
 $script = Join-Path $moco 'src\colinux\os\uwp\user\programs\build_musl.sh'
 & C:\msys64\usr\bin\bash.exe $script

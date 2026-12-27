@@ -54,7 +54,7 @@ std::int64_t UserSyscalls::Invoke(const X64SyscallFrame& frame)
         constexpr std::uint64_t PrivateAnonymous = 0x22, SharedAnonymous = 0x21;
         constexpr std::uint64_t NoReplace = 0x100000;
         if (frame.rdx & ~7ULL) return -22;
-        const auto flags=frame.r10 & ~NoReplace;
+        const auto flags=frame.r10 & ~(NoReplace|0x4000000ULL); // Ignore the optional MAP_UNINITIALIZED hint.
         if (flags != PrivateAnonymous && flags != SharedAnonymous) return -95;
         if (frame.r9) return -22;
         if (flags==SharedAnonymous) return memory_.MapSharedAnonymous(frame.rdi,frame.rsi,static_cast<unsigned>(frame.rdx),(frame.r10&NoReplace)!=0);

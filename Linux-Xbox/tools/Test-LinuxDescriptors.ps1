@@ -1,14 +1,26 @@
+param([switch]$NoBuild,[switch]$HostOnly)
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $moco = [IO.Path]::GetFullPath((Join-Path $project '..\MoCoLinux'))
-& (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
-if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
+if(!$NoBuild){
+ & (Join-Path $moco 'src\colinux\os\uwp\kernel\build-host.cmd') | Out-Host
+ if ($LASTEXITCODE -ne 0) { throw 'Native kernel host build failed.' }
+}
 $source = Join-Path $moco 'src\colinux\os\uwp\user\programs\descriptor_test.c'
 $artifact = & (Join-Path $PSScriptRoot 'Build-LinuxProgram.ps1') -Source $source -Name 'descriptor-test'
 $image = Join-Path $moco ('.native-kernel\descriptors-' + [Guid]::NewGuid().ToString('N') + '.img')
 Copy-Item -LiteralPath (Join-Path $project 'Assets\LinuxHomeSeed.img') -Destination $image
-& (Join-Path $PSScriptRoot 'Install-LinuxProgram.ps1') -ElfPath $artifact.ElfPath -Name 'descriptors' -ImagePath $image -NoBuild | Out-Host
-$output = & (Join-Path $PSScriptRoot 'Run-LinuxScript.ps1') -Command 'exec /home/apps/descriptors/program' -ImagePath $image -NoBuild
+if($HostOnly){
+ $probe=Join-Path $moco '.native-kernel/host/kernel_boot_probe.exe'
+ & $probe install $image $artifact.ElfPath $artifact.ProfilePath 'descriptors'|Out-Host
+ if($LASTEXITCODE){throw 'Disposable image preparation failed'}
+ $commands=$image+'.txt';[IO.File]::WriteAllText($commands,"exec /home/apps/descriptors/program`n")
+ $output=& $probe script $image $commands
+ if($LASTEXITCODE){throw 'Host descriptor probe failed'}
+}else{
+ & (Join-Path $PSScriptRoot 'Install-LinuxProgram.ps1') -ElfPath $artifact.ElfPath -Name 'descriptors' -ImagePath $image -NoBuild | Out-Host
+ $output = & (Join-Path $PSScriptRoot 'Run-LinuxScript.ps1') -Command 'exec /home/apps/descriptors/program' -ImagePath $image -NoBuild
+}
 $output | Set-Content -LiteralPath (Join-Path $project 'validation\linux-descriptors.log')
 $text = $output -join "`n"
 foreach ($marker in @('descriptors: shared offsets, append flags and dup replacement OK',
@@ -18,6 +30,10 @@ foreach ($marker in @('descriptors: shared offsets, append flags and dup replace
 }
 if ($text.Contains('TEST FAIL')) { throw 'Linux descriptor regression failed.' }
 & (Join-Path $PSScriptRoot 'Test-LinuxHomeImage.ps1') -ImagePath $image
+if($HostOnly){
+ [pscustomobject]@{Passed=$true;HostOnly=$true;Image=$image;HardwareExecuted=$false;AppContainerExecuted=$false;PackageInstalled=$false;CertificateImported=$false}|ConvertTo-Json|Set-Content (Join-Path $project 'validation/linux-descriptors-host-validation.json')
+ Write-Output 'PASS: host-only descriptor duplication, redirection, flags, exhaustion and exec inheritance; no app activation or installation.';return
+}
 $package = Get-AppxPackage -Name 'cf54bea0-99ed-4294-8b71-0439d05fb5df'
 if (-not $package) { throw 'Register Linux-Xbox to validate descriptors inside UWP.' }
 $validationImage = Join-Path $env:LOCALAPPDATA "Packages\$($package.PackageFamilyName)\LocalState\linux-home-validation.img"

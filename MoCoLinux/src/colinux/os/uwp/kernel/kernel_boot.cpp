@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "kernel_boot.h"
+#include "mount_options.h"
+#include "external_fuse.h"
 #include "lkl_host_api.h"
 #include "lkl_host_ops.h"
 #include "kernel_syscalls.h"
@@ -10,18 +12,21 @@
 #include "../user/programs/terminal_image.h"
 #include "../user/programs/argv_test_image.h"
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <algorithm>
 
 extern "C" int64_t lkl_syscall(int64_t number, int64_t* arguments);
 extern "C" int64_t lkl_sys_halt();
 extern "C" int moco_kernel_moco_disk_major;
+extern "C" std::uint64_t moco_kernel_moco_cpu_no_handoff_releases;
 namespace moco { namespace uwp { namespace kernel {
 namespace {
 int64_t Call(int64_t number, int64_t a = 0, int64_t b = 0, int64_t c = 0,
     int64_t d = 0, int64_t e = 0, int64_t f = 0)
 {
     int64_t args[] = {a, b, c, d, e, f};
+    if(number==40 && e){MountOptionsPage data{};if(!CopyMountOptions(data,reinterpret_cast<const char*>(e)))return -7;args[4]=reinterpret_cast<int64_t>(data.data());return lkl_syscall(number,args);}
     return lkl_syscall(number, args);
 }
 template<class T> int64_t Pointer(T* pointer) { return reinterpret_cast<int64_t>(pointer); }
@@ -127,7 +132,7 @@ bool ProbeForkState()
 }
 static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath,
     const ExecImage* install = nullptr, const char* programName = nullptr, const ExecImage* bundledUserspace = nullptr,
-    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr,const DataVolume* dataVolume=nullptr)
+    const ExecImage* bundledInterpreter = nullptr, const GraphicsBundle* graphics = nullptr,const DataVolume* dataVolume=nullptr,const RootfsOptions* rootfs=nullptr)
 {
     KernelBootResult result;
     if ((install != nullptr) != (programName != nullptr) || (install && !diskPath)) {
@@ -148,6 +153,18 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     result.log = TakeKernelLog();
     result.running = lkl_is_running() != 0;
     if (result.boot || !result.running) { result.status = -5; return result; }
+    RootfsMount distribution;
+    const bool distributionRoot=rootfs&&!rootfs->prepare;
+    if(distributionRoot)result.rootfsStatus=EnterDistributionRoot(distribution);
+    bool handoffValid=true;
+#ifdef MOCO_LKL_CONSOLE_PROBE
+    wchar_t handoffProbe[2]{};
+    if(GetEnvironmentVariableW(L"MOCO_LKL_CPU_PROBE",handoffProbe,2)==1 && handoffProbe[0]==L'1'){
+        const auto before=Call(-0x4d4f4353LL);for(unsigned i=0;i<100 && handoffValid;++i)handoffValid=Call(-0x4d4f4353LL,1)>=0;
+        const auto after=Call(-0x4d4f4353LL);handoffValid=handoffValid && before>=0 && after>=before+100;
+        std::printf("CPU_HANDOFF forced=100; releases=%lld; passed=%u\n",static_cast<long long>(after-before),unsigned(handoffValid));
+    }
+#endif
     struct Utsname { char sysname[65], nodename[65], release[65], version[65], machine[65], domainname[65]; };
     Utsname uts = {};
     result.uname = Call(160, Pointer(&uts));
@@ -168,6 +185,10 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     const char snd[]="/dev/snd";if(!audio){audio=Call(34,-100,Pointer(snd),0755);if(audio==-17)audio=0;}
     const char* alsaNodes[]={"/dev/snd/controlC0","/dev/snd/pcmC0D0p"};
     for(unsigned i=0;i<2 && !audio;++i){audio=Call(33,-100,Pointer(alsaNodes[i]),0020666,DeviceNumber(116,i?16:0));if(audio==-17)audio=0;}
+    const char dri[]="/dev/dri",card[]="/dev/dri/card0";
+    auto kms=Call(34,-100,Pointer(dri),0755);if(kms==-17)kms=0;
+    if(!kms){kms=Call(33,-100,Pointer(card),0020660,DeviceNumber(226,0));if(kms==-17)kms=0;}
+    diagnostics::Emit("drm","virtual KMS node prepared; status="+std::to_string(kms));
     for(const auto directory:{"/usr","/usr/share","/usr/share/alsa"})if(!audio){audio=Call(34,-100,Pointer(directory),0755);if(audio==-17)audio=0;}
     if(!audio) {
         const char configPath[]="/usr/share/alsa/alsa.conf";
@@ -176,7 +197,7 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         const auto configFd=Call(56,-100,Pointer(configPath),0x241,0644);
         if(configFd<0)audio=configFd;else {const auto written=Call(64,configFd,Pointer(config),sizeof(config)-1);audio=Call(57,configFd);if(written!=static_cast<std::int64_t>(sizeof(config)-1))audio=-5;}
     }
-    const bool valid = !network && !audio && !result.uname && !std::strcmp(uts.sysname, "Linux") &&
+    const bool valid = !result.rootfsStatus && handoffValid && !network && !audio && !kms && !result.uname && !std::strcmp(uts.sysname, "Linux") &&
         result.written == sizeof(message) - 1 && result.read == sizeof(message) - 1 &&
         !std::memcmp(buffer, message, sizeof(message) - 1);
     if (valid && !terminal) result.forkState = ProbeForkState() ? 0 : -5;
@@ -200,12 +221,14 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     if (!result.mount) result.mount=Call(40,Pointer(ptsType),Pointer(pts),Pointer(ptsType),0,Pointer(ptsOptions));
     const bool ptsMounted=!result.mount;
     if (!result.mount) result.mount=Call(36,Pointer(ptmxTarget),-100,Pointer(ptmx));
+    if(result.mount==-17)result.mount=0;
     const char shm[]="/dev/shm", shmType[]="tmpfs", shmOptions[]="mode=1777";
     if(!result.mount) result.mount=Call(34,-100,Pointer(shm),01777);
+    if(result.mount==-17)result.mount=0;
     if(!result.mount) result.mount=Call(40,Pointer(shmType),Pointer(shm),Pointer(shmType),6,Pointer(shmOptions));
     const bool shmMounted=!result.mount;
     const char device[] = "/dev/mocodisk", home[] = "/home", filesystem[] = "minix", root[] = "/";
-    if (diskPath && !result.mount) {
+    if (diskPath && !distributionRoot && !result.mount) {
         result.mount = moco_kernel_moco_disk_major > 0 ? Call(33, -100, Pointer(device), 0060600,
             static_cast<int64_t>(moco_kernel_moco_disk_major) << 8) : -19;
         if (!result.mount) result.mount = Call(34, -100, Pointer(home), 0755);
@@ -214,17 +237,36 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     }
     bool dataMounted=false;
     if(dataVolume && !result.mount) {
-        const char dataDevice[]="/dev/mocodata",dataTarget[]="/mnt/data";
+        const char dataDevice[]="/dev/mocodata";const char* dataTarget=distributionRoot?"/home":"/mnt/data";
         result.dataMount=Call(33,-100,Pointer(dataDevice),0060600,(static_cast<int64_t>(moco_kernel_moco_disk_major)<<8)|1);
+        if(result.dataMount==-17)result.dataMount=0;
         for(const auto directory:{"/mnt","/mnt/data"})if(!result.dataMount){result.dataMount=Call(34,-100,Pointer(directory),0755);if(result.dataMount==-17)result.dataMount=0;}
         const char* options=result.dataFilesystem=="ntfs3"?"iocharset=utf8,windows_names,nocase":result.dataFilesystem=="vfat"?"utf8=1,shortname=mixed,errors=remount-ro":"errors=remount-ro";
-        if(!result.dataMount)result.dataMount=Call(40,Pointer(dataDevice),Pointer(dataTarget),Pointer(result.dataFilesystem.c_str()),6|(result.dataReadOnly?1:0),Pointer(options));
+        if(!result.dataMount)result.dataMount=Call(40,Pointer(dataDevice),Pointer(dataTarget),Pointer(result.dataFilesystem.c_str()),6|(result.dataReadOnly?1:0),result.dataFilesystem=="minix"?0:Pointer(options));
         dataMounted=!result.dataMount;
         diagnostics::Emit("storage","data volume mount; filesystem="+result.dataFilesystem+"; readonly="+std::to_string(result.dataReadOnly)+"; status="+std::to_string(result.dataMount));
     }
-    if (install) result.install = valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount ?
+    std::unique_ptr<ExternalFuse> proc;
+    if(terminal && !result.mount){proc=std::make_unique<ExternalFuse>(std::make_shared<NativeProcStorage>(terminal->proc),"/proc");result.procMount=proc->Start();diagnostics::Emit("proc","native namespace mount="+std::to_string(result.procMount));}
+    std::unique_ptr<ExternalFuse> usb;
+    const auto externalStorage=terminal?terminal->GetExternalStorage():nullptr;
+    if(externalStorage && !result.mount && !result.dataMount) {
+        usb=std::make_unique<ExternalFuse>(externalStorage);result.usbMount=usb->Start();
+        diagnostics::Emit("usb","namespace mount status="+std::to_string(result.usbMount));
+    }
+    std::unique_ptr<ExternalFuse> sys;
+    if(terminal && !result.mount && !result.procMount && !result.dataMount) {
+        std::vector<BackendVolume> volumes;
+        if(diskPath)volumes.push_back({"mocodisk",distributionRoot?"/":"/home","minix",static_cast<unsigned>(moco_kernel_moco_disk_major),0,KernelDiskCapacity(0),false});
+        if(dataMounted)volumes.push_back({"mocodata",distributionRoot?"/home":"/mnt/data",result.dataFilesystem,static_cast<unsigned>(moco_kernel_moco_disk_major),1,KernelDiskCapacity(1),result.dataReadOnly});
+        terminal->proc->PublishBackends(BuildBackendInventory(volumes,terminal->audio,externalStorage,usb && !result.usbMount));
+        sys=std::make_unique<ExternalFuse>(std::make_shared<NativeProcStorage>(terminal->proc,true),"/sys");result.sysMount=sys->Start();
+        diagnostics::Emit("backends","M34 readonly proc/sys inventory; sys_mount="+std::to_string(result.sysMount)+"; volumes="+std::to_string(volumes.size()));
+    }
+    if (install) result.install = valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount && !result.procMount && !result.sysMount ?
         InstallVfsProgram(programName, *install) : -5;
-    if (terminal && valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount && !result.install) {
+    if(rootfs&&rootfs->prepare)result.rootfsStatus=result.mount?result.mount:ImportRootfsBundle(rootfs->bundlePath.c_str(),"/home");
+    if (terminal && (!rootfs||!rootfs->prepare) && valid && !result.elfStatus && result.elfExit == 43 && !result.mount && !result.dataMount && !result.procMount && !result.sysMount && !result.install) {
         KernelSyscalls backend(terminal);
         const char bin[] = "/bin";
         auto installed = Call(34, -100, Pointer(bin), 0755);
@@ -233,29 +275,37 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
             terminalfixture::Sites, sizeof(terminalfixture::Sites)/sizeof(terminalfixture::Sites[0]));
         if (!installed) installed = InstallExecImage("/bin/moco-argv", argvfixture::Image, sizeof(argvfixture::Image),
             argvfixture::Sites, sizeof(argvfixture::Sites)/sizeof(argvfixture::Sites[0]));
-        if (!installed && bundledUserspace) installed = InstallExecImage("/bin/busybox", bundledUserspace->bytes.data(), bundledUserspace->bytes.size(),
+        if (!installed && bundledUserspace && !distributionRoot) installed = InstallExecImage("/bin/busybox", bundledUserspace->bytes.data(), bundledUserspace->bytes.size(),
             bundledUserspace->sites.data(), bundledUserspace->sites.size(),bundledUserspace->fsProfiled);
+        if(!installed && bundledUserspace && !distributionRoot)installed=InstallBusyboxAliases();
         if(!installed && bundledInterpreter) {
             const char lib[]="/lib", alias[]="/lib/libc.so", target[]="ld-musl-x86_64.so.1";
             const char profileAlias[]="/lib/libc.so.moco",profileTarget[]="ld-musl-x86_64.so.1.moco";
             installed=Call(34,-100,Pointer(lib),0755); if(installed==-17) installed=0;
             if(!installed) installed=InstallExecImage(MuslInterpreter,bundledInterpreter->bytes.data(),bundledInterpreter->bytes.size(),bundledInterpreter->sites.data(),bundledInterpreter->sites.size(),bundledInterpreter->fsProfiled);
-            if(!installed) installed=Call(36,Pointer(target),-100,Pointer(alias));
-            if(!installed) installed=Call(36,Pointer(profileTarget),-100,Pointer(profileAlias));
+            if(!installed) {installed=Call(36,Pointer(target),-100,Pointer(alias));if(distributionRoot&&installed==-17)installed=0;}
+            if(!installed) {installed=Call(36,Pointer(profileTarget),-100,Pointer(profileAlias));if(distributionRoot&&installed==-17)installed=0;}
         }
         if(!installed && graphics) {
-            const char* directories[]={"/lib","/lib/libweston-10","/run","/run/user","/run/user/0"};
+            const char* directories[]={"/lib","/lib/libweston-10","/run","/run/user","/run/user/0","/usr","/usr/share","/usr/share/fonts","/usr/share/X11","/usr/share/X11/xkb","/usr/share/terminfo","/usr/share/terminfo/f","/etc/fonts","/etc/xdg","/etc/xdg/foot"};
             for(const auto directory:directories) { if(installed) break; installed=Call(34,-100,Pointer(directory),0700); if(installed==-17) installed=0; }
             for(const auto& item:*graphics) {
                 if(installed) break;
-                installed=InstallExecImage(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size(),item.second.sites.data(),item.second.sites.size(),item.second.fsProfiled);
+                installed=item.second.dataOnly?InstallDataFile(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size()):InstallExecImage(item.first.c_str(),item.second.bytes.data(),item.second.bytes.size(),item.second.sites.data(),item.second.sites.size(),item.second.fsProfiled);
             }
         }
         ExecImage image;
         result.terminalStatus = installed ? installed : LoadExecImage("/bin/moco-terminal", image);
         if (!result.terminalStatus) {
             image.arguments.argv = {"/bin/moco-terminal"};
-            image.arguments.environment = {diskPath ? "HOME=/home" : "HOME=/", "PATH=/bin", "TERM=moco"};
+            if(distributionRoot && rootfs->console)image.arguments.argv={"/bin/moco-terminal","--console",rootfs->shell};
+            image.arguments.environment = {diskPath ? "HOME=/home" : "HOME=/", distributionRoot?"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin":"PATH=/bin", "TERM=moco"};
+#ifdef MOCO_LKL_CONSOLE_PROBE
+            wchar_t footProbe[2]{};if(GetEnvironmentVariableW(L"MOCO_FOOT_AUTOSTART",footProbe,2)==1 && footProbe[0]==L'1')image.arguments.environment.push_back("MOCO_FOOT_AUTOSTART=1");
+            wchar_t footCommand[2048]{};const auto footLength=GetEnvironmentVariableW(L"MOCO_FOOT_TEST_COMMAND",footCommand,2048);
+            if(footLength && footLength<2048){std::string command="MOCO_FOOT_TEST_COMMAND=";for(unsigned i=0;i<footLength;++i){if(footCommand[i]>127){command.clear();break;}command+=char(footCommand[i]);}if(!command.empty())image.arguments.environment.push_back(command);}
+#endif
+
             for (;;) {
                 const auto elf = RunTrustedStaticElf(image.bytes.data(), image.bytes.size(), image.sites.data(),
                     image.sites.size(), *terminal, &backend, &image.arguments);
@@ -281,12 +331,19 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
             }
         }
     }
+    if(terminal) {
+        const auto stats=terminal->Graphics().Statistics();
+        diagnostics::Emit("graphics","M15 counters; hardware="+std::to_string(stats.hardware)+"; frames="+std::to_string(stats.frames)+"; uploads="+std::to_string(stats.uploads)+"; draws="+std::to_string(stats.draws)+"; readbacks="+std::to_string(stats.readbacks)+"; presents="+std::to_string(stats.presents)+"; epoch="+std::to_string(stats.device_epoch));
+    }
+    if(sys){result.sysUnmount=sys->Stop();sys.reset();}
+    if(proc){result.procUnmount=proc->Stop();diagnostics::Emit("proc","native namespace unmount="+std::to_string(result.procUnmount));proc.reset();}
+    if(usb){result.usbUnmount=usb->Stop();usb.reset();}
     if(dataMounted) {
-        Call(49,Pointer(root));Call(81);const char target[]="/mnt/data";
+        Call(49,Pointer(root));Call(81);const char* target=distributionRoot?"/home":"/mnt/data";
         result.dataUnmount=Call(39,Pointer(target),0);if(result.dataUnmount==-22 || result.dataUnmount==-2)result.dataUnmount=0;
         diagnostics::Emit("storage","data volume unmount; status="+std::to_string(result.dataUnmount));
     }
-    if (diskPath && !result.mount) {
+    if (diskPath && !distributionRoot && !result.mount) {
         Call(49, Pointer(root));
         result.diskSync = Call(81); // asm-generic sync data and inode metadata before detaching the image
         result.unmount = Call(39, Pointer(home), 0);
@@ -301,7 +358,13 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
         const auto error=Call(39,Pointer(pts),0);
         if (!result.unmount) result.unmount=error;
     }
+    if(distributionRoot)result.rootfsUnmount=LeaveDistributionRoot(distribution);
     result.halt = lkl_sys_halt();
+    const auto handoffReleases=moco_kernel_moco_cpu_no_handoff_releases;
+    diagnostics::Emit("kernel","M18 CPU no-handoff releases="+std::to_string(handoffReleases));
+#ifdef MOCO_LKL_CONSOLE_PROBE
+    std::printf("CPU_HANDOFF_RECOVERY releases=%llu\n",static_cast<unsigned long long>(handoffReleases));
+#endif
     result.log += TakeKernelLog();
     if (!result.halt) lkl_cleanup();
     if (diskPath && !result.halt) {
@@ -311,16 +374,16 @@ static KernelBootResult RunKernel(UserDevices* terminal, const wchar_t* diskPath
     result.status = valid && !result.halt && !result.elfStatus && result.elfExit == 43 &&
         result.elfSyscalls == 13 && result.kernelCalls == 8 &&
         result.elfOutput == "Linux ELF using real Linux VFS\n" &&
-        (!terminal || !result.terminalStatus) &&
-        !result.mount && !result.unmount && !result.dataMount && !result.dataUnmount && !result.diskFlush && !result.diskSync && !result.install &&
+        (!terminal || (rootfs&&rootfs->prepare) || !result.terminalStatus) && !result.rootfsStatus && !result.rootfsUnmount &&
+        !result.sysMount && !result.sysUnmount && !result.procMount && !result.procUnmount && !result.mount && !result.unmount && !result.dataMount && !result.dataUnmount && !result.diskFlush && !result.diskSync && !result.install &&
         (terminal || !result.forkState) ? 0 : -5;
     return result;
 }
 KernelBootResult RunKernelBootProbe() { return RunKernel(nullptr, nullptr); }
-KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics,const DataVolume* dataVolume) {
+KernelBootResult RunLinuxSession(UserDevices& devices, const wchar_t* diskPath, const ExecImage* install, const char* programName, const ExecImage* bundledUserspace,const ExecImage* bundledInterpreter,const GraphicsBundle* graphics,const DataVolume* dataVolume,const RootfsOptions* rootfs) {
     devices.lifecycle.Begin();
     struct EndLifecycle {UserDevices& devices;~EndLifecycle(){devices.lifecycle.End();}} end{devices};
-    return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics,dataVolume);
+    return RunKernel(&devices, diskPath, install, programName, bundledUserspace,bundledInterpreter,graphics,dataVolume,rootfs);
 }
 } } }
 

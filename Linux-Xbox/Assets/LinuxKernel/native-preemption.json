@@ -1,0 +1,44 @@
+{
+  "Schema": "moco-native-preemption-v1",
+  "Milestone": "M37",
+  "Enabled": true,
+  "QuantumMs": 8,
+  "Workers": 2,
+  "Mechanism": "VirtualProtectFromApp execute revocation to readonly; existing worker exception router and CONTEXT continuation",
+  "CpuOnly": true,
+  "SerialAndPool": true,
+  "DynamicModules": true,
+  "HandlerThunksExcluded": true,
+  "ControllerRestoresBeforeVmMutation": true,
+  "PendingMainStackCaptured": true,
+  "CrossPageFetch": true,
+  "ReservationBoundariesRespected": true,
+  "Limits": [
+    "target wall quantum, not a hard realtime deadline; host scheduling adds latency",
+    "interrupts Linux guest execution only; host service calls finish at their existing safe boundary",
+    "trusted profiled x64 images; existing CONTEXT register contract",
+    "Xbox/AppContainer hardware acceptance pending"
+  ],
+  "Sources": [
+    {
+      "Path": "user/native_preemption.h",
+      "Sha256": "B4E2309ECA4FC78CF67BB946DFD757667CE408B93A2E714C01201B0964827628"
+    },
+    {
+      "Path": "user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "user/native_elf.h",
+      "Sha256": "008CE300C559184EF3C34EB79F2177A02ACE59E017943863AB2159009C559561"
+    },
+    {
+      "Path": "user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    },
+    {
+      "Path": "user/native_proc.h",
+      "Sha256": "8E09D8223E37FDC6A62458C701AFA11F65158D2037DACE69B7EA72384997D135"
+    }
+  ]
+}

@@ -3,7 +3,7 @@
 """Functional payload, PE import/export and ELF/profile closure checks."""
 import argparse,base64,hashlib,json,struct,zipfile,xml.etree.ElementTree as ET
 from pathlib import Path
-OS=set('kernel32 kernelbase ntdll combase ole32 oleaut32 bcrypt bcryptprimitives advapi32 sechost rpcrt4 user32 gdi32 d2d1 d3d11 dxgi dwrite windowscodecs runtimeobject twinapi.appcore shcore shlwapi shell32 ws2_32 xaudio2_9 crypt32 normaliz version winmm dcomp dwmapi kernel.appcore ucrtbase msvcrt psapi propsys profapi wintrust'.split())
+OS=set('kernel32 kernelbase ntdll combase ole32 oleaut32 bcrypt bcryptprimitives advapi32 sechost rpcrt4 user32 gdi32 d2d1 d3d11 d3d12 dxgi dwrite windowscodecs runtimeobject twinapi.appcore shcore shlwapi shell32 ws2_32 xaudio2_9 crypt32 normaliz version winmm dcomp dwmapi kernel.appcore ucrtbase msvcrt psapi propsys profapi wintrust'.split())
 def platform(name):
     n=name.lower();return n.startswith(('api-ms-win-','ext-ms-win-')) or n.removesuffix('.dll') in OS
 def cstr(data,at): return data[at:data.index(b'\0',at)].decode('ascii')
@@ -99,7 +99,19 @@ def audit(files,require_m7=False,require_m8=False,require_alsa=False,require_fat
             assert dep in parsed,'Missing PE dependency '+dep+' from '+name
             local.add(dep)
             for symbol in imports.get(dep,[]):assert symbol in parsed[dep][1],f'Missing export {dep}!{symbol} used by {name}'
-    elf={Path(k).name:k for k,v in files.items() if v[:4]==b'\x7fELF'};profiles=0;fs_sites=0
+    # A bounded ELF32 diagnostic has its own exact-image verifier and no Linux
+    # syscall sites. Every other ELF still requires the normal native profile.
+    diagnostic_paths=('Assets/LinuxElf32/probe.elf','Assets/LinuxM41/probe.elf');diagnostics=0
+    for diagnostic in diagnostic_paths:
+        if diagnostic not in files:continue
+        fixture=json.loads(files[str(Path(diagnostic).parent).replace('\\','/')+'/fixture.json'])
+        data=files[diagnostic]
+        assert fixture['Schema']=='moco-elf32-fixture-v1' and fixture['Class']==1 and fixture['Machine']==3
+        assert fixture['MachineEmulation'] is False and fixture['LinuxSyscalls'] is False
+        assert data[:7]==b'\x7fELF\1\1\1' and struct.unpack_from('<H',data,18)[0]==3
+        assert fixture['Sha256']==hashlib.sha256(data).hexdigest().upper() and fixture['Bytes']==len(data)
+        diagnostics+=1
+    elf={Path(k).name:k for k,v in files.items() if v[:4]==b'\x7fELF' and k not in diagnostic_paths};profiles=0;fs_sites=0
     for name,path in elf.items():
         data=files[path];profile=files.get(path+'.moco',b'');assert len(profile)>=64 and profile[:8]==b'MOCOELF1','Missing profile '+path
         size,count=struct.unpack_from('<QQ',profile,8)
@@ -113,7 +125,7 @@ def audit(files,require_m7=False,require_m8=False,require_alsa=False,require_fat
         for dep in elf_needed(data):assert dep in elf or dep=='libc.so','Missing ELF dependency '+dep
         profiles+=1
     assert len([k for k in files if '/licenses/' in k])>=7,'Missing licenses'
-    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'SoftwareFsSites':fs_sites,'M8ProfilesRequired':require_m8,'AlsaRequired':require_alsa,'FatNtfsRequired':require_fat_ntfs,'Files':len(files)}
+    return {'Architecture':'x64','ExternalPackageDependencies':0,'LocalPeDependencies':sorted(local),'WindowsPlatformDependencies':sorted(system),'ProfiledElfs':profiles,'ControlledElf32Fixtures':diagnostics,'SoftwareFsSites':fs_sites,'M8ProfilesRequired':require_m8,'AlsaRequired':require_alsa,'FatNtfsRequired':require_fat_ntfs,'Files':len(files)}
 def blockmap(files):
     root=ET.fromstring(files['AppxBlockMap.xml']);ns={'b':'http://schemas.microsoft.com/appx/2010/blockmap'};count=0;covered=set()
     for node in root.findall('b:File',ns):

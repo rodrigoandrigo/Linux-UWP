@@ -1,6 +1,6 @@
 {
   "Schema": "moco-kernel-features-v1",
-  "Milestone": "M14",
+  "Milestone": "M18",
   "RequiredBuiltins": [
     "64BIT",
     "BLOCK",
@@ -14,12 +14,14 @@
     "NLS",
     "NLS_CODEPAGE_437",
     "NLS_ISO8859_1",
-    "NLS_UTF8"
+    "NLS_UTF8",
+    "FUSE_FS"
   ],
-  "KernelObjectSha256": "287C496C35C57E2C12DCB9696C21B6F49E0BAAFD140F567CF384FAE237308D51",
-  "ConfigSha256": "9291BF2D7AFF333BF4FC2F12EE29FA5F796C6816945246F5510F800395E262F4",
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "ConfigSha256": "476CD9B0F83BE410837F71AC306C0865A2287C003FC1BB673D5D64182B9CB423",
   "SourceLockSha256": "183D4B42B9731623171EC886FE7D0ED40E80E4FFB9CE56A12955415F96516B7A",
   "Storage": "existing bounded BlockImage transport, home plus data image",
+  "RemovableStorage": "read-write Windows.Storage files through built-in FUSE; no physical block access",
   "ExternalKernelModules": 0,
   "FormattersBundled": false
 }

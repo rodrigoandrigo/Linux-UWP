@@ -1,0 +1,33 @@
+{
+  "Schema": "moco-d3d12-layout-v1",
+  "ConfigurableLayouts": true,
+  "MaxElements": 16,
+  "InputSlots": 1,
+  "InputClass": "per-vertex",
+  "Semantics": [
+    "POSITION",
+    "COLOR",
+    "TEXCOORD",
+    "NORMAL",
+    "TANGENT"
+  ],
+  "Formats": [
+    2,
+    6,
+    16,
+    41,
+    28,
+    34,
+    10
+  ],
+  "Topologies": [
+    1,
+    2,
+    3,
+    4,
+    5
+  ],
+  "TransactionalPipelineChanges": true,
+  "PreserveComputeBuffer": true,
+  "HeaderSha256": "4EA7476ABB997292E8825043D9838345CFE1C530C4F56B310C4C09AE8E1D42F4"
+}

@@ -1,0 +1,9 @@
+#requires -Version 7.0
+param([switch]$NativeAccounting,[switch]$NativeSignals)
+$ErrorActionPreference='Stop'
+$project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'));$root=[IO.Path]::GetFullPath((Join-Path $project '..'));$moco=Join-Path $root 'MoCoLinux'
+$paths=@('kernel/kernel_syscalls.cpp','kernel/kernel_syscalls.h','kernel/elf_exec.cpp','kernel/elf_exec.h','kernel/kernel_boot.cpp','kernel/lkl_host.cpp','kernel/lkl_host_api.h','kernel/apply_native_patches.py','user/native_elf.cpp','user/native_process_state.h','user/programs/busybox_m25.config','user/programs/busybox_applets.h','user/programs/build_busybox.sh')
+$paths=@($paths|ForEach-Object{'MoCoLinux/src/colinux/os/uwp/'+$_})+@('Linux-Xbox/tools/Build-LinuxBusyBox.ps1')
+$sources=@($paths|ForEach-Object{[pscustomobject]@{Path=$_;Sha256=(Get-FileHash (Join-Path $root $_)).Hash}})
+$tty=@('drivers/tty/n_tty.c','drivers/tty/tty_io.c','include/linux/tty.h')|ForEach-Object{[pscustomobject]@{Path=$_;Sha256=(Get-FileHash "$moco/.native-kernel/lkl-source/$_").Hash}}
+[pscustomobject]@{Schema='moco-busybox-terminal-v1';Milestone='M25';BusyBoxVersion='1.37.0';AppletCount=@(Get-Content "$project/Assets/LinuxUserspace/busybox.applets.json" -Raw|ConvertFrom-Json).Count;WaitOptions=@('WNOHANG','WUNTRACED','WCONTINUED');TerminalSignalProducer='existing LKL N_TTY, tty_do_resize and hangup';SourceDateEpoch=1731456000;ShebangMaxDepth=4;ShebangHeaderBytes=256;ProfiledAliases=$true;ExecMaxArguments=32;ExecStringBytes=8192;RealtimeSignals=[bool]$NativeSignals;WaitRusage=[bool]$NativeAccounting;ProcNativeView=((Get-Content "$project/Assets/LinuxUserspace/build.json" -Raw|ConvertFrom-Json).Milestone -eq 'M26');KernelObjectSha256=(Get-FileHash "$moco/.native-kernel/build-lkl-native/lkl-msvc.obj").Hash;Sources=$sources;KernelTtySources=@($tty)}|ConvertTo-Json -Depth 6|Set-Content "$project/Assets/LinuxKernel/busybox-terminal.json"

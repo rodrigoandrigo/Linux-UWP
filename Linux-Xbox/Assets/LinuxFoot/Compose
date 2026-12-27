@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Small, explicit compose table for the bundled UTF-8 terminal.
+<Multi_key> <c> <comma> : "ç" U00E7
+<Multi_key> <C> <comma> : "Ç" U00C7
+<Multi_key> <asciitilde> <a> : "ã" U00E3
+<Multi_key> <asciitilde> <o> : "õ" U00F5
+<dead_tilde> <a> : "ã" U00E3
+<dead_tilde> <o> : "õ" U00F5

@@ -14,6 +14,8 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <atomic>
+#include <memory>
 #include "../user/diagnostic_log.h"
 
 static_assert(sizeof(lkl_host_operations) == 42 * sizeof(void*), "pinned LKL host-ops ABI");
@@ -24,12 +26,26 @@ extern "C" void MocoLklJumpSet(lkl_jmp_buf*, void (*)());
 extern "C" void MocoLklJumpBack(lkl_jmp_buf*, int);
 struct lkl_sem { HANDLE handle; };
 struct lkl_mutex { CRITICAL_SECTION lock; lkl_sem* semaphore; bool recursive; };
-struct lkl_tls_key { DWORD key; };
+struct LklTlsState {DWORD key=FLS_OUT_OF_INDEXES;void (*destructor)(void*)=nullptr;std::atomic<bool> active{true};};
+struct lkl_tls_key {std::shared_ptr<LklTlsState> state;};
+struct LklTlsValue {std::shared_ptr<LklTlsState> state;void* data;DWORD thread;};
+
+namespace {std::mutex ttySignalMutex;std::array<std::uint64_t,2048> ttySignals{};std::atomic<unsigned> ttyPending{0};}
+// Kernel callbacks only enqueue standard signals. Never access native VMs or
+// call back into LKL while holding its TTY/line-discipline locks.
+extern "C" void moco_kernel_moco_uwp_tty_signal(unsigned major,unsigned minor,unsigned signal){
+    if(major<136 || major>143 || minor>255 || !signal || signal>64)return;
+    std::lock_guard<std::mutex> lock(ttySignalMutex);auto& bits=ttySignals[(major-136)*256+minor];if(!bits)++ttyPending;
+    if(signal==18)bits&=~(0xfULL<<18);else if(signal>=19 && signal<=22)bits&=~(1ULL<<17);
+    bits|=1ULL<<(signal-1);
+}
 
 namespace moco { namespace uwp { namespace kernel {
 namespace {
-struct ThreadSlot { DWORD id = 0; HANDLE handle = nullptr; };
-struct ThreadStart { void (*function)(void*); void* argument; };
+struct ThreadSlot { lkl_thread_t id = 0; HANDLE handle = nullptr; };
+struct ThreadStart { void (*function)(void*); void* argument;lkl_thread_t id; };
+std::atomic<std::uint64_t> nextThreadIdentity{1};
+thread_local lkl_thread_t threadIdentity=0;
 struct HostTimer { PTP_TIMER timer; void (*function)(); };
 std::array<ThreadSlot, 256> threadSlots;
 std::mutex threadsMutex, logMutex;
@@ -90,6 +106,7 @@ DWORD WINAPI StartThread(void* opaque)
 {
     const auto start = *static_cast<ThreadStart*>(opaque);
     delete static_cast<ThreadStart*>(opaque);
+    threadIdentity=start.id;
     start.function(start.argument);
     return 0;
 }
@@ -98,18 +115,19 @@ lkl_thread_t ThreadCreate(void (*function)(void*), void* argument)
     std::lock_guard<std::mutex> lock(threadsMutex);
     for (auto& slot : threadSlots) {
         if (slot.handle) continue;
-        auto start = new(std::nothrow) ThreadStart{function, argument};
+        const auto identity=nextThreadIdentity.fetch_add(1);
+        auto start = new(std::nothrow) ThreadStart{function, argument,identity};
         if (!start) return 0;
         DWORD id;
         HANDLE handle = CreateThread(nullptr, 0, StartThread, start, 0, &id);
         if (!handle) { delete start; return 0; }
-        slot.id = id; slot.handle = handle;
-        return id;
+        slot.id = identity; slot.handle = handle;
+        return identity;
     }
     return 0;
 }
 void ThreadDetach() {}
-void ThreadExit() { ExitThread(0); }
+void ThreadExit() {ExitThread(0);}
 int ThreadJoin(lkl_thread_t id)
 {
     HANDLE handle = nullptr;
@@ -122,7 +140,7 @@ int ThreadJoin(lkl_thread_t id)
     for (auto& slot : threadSlots) if (slot.id == id) { CloseHandle(slot.handle); slot = {}; return 0; }
     return -1;
 }
-lkl_thread_t ThreadSelf() { return GetCurrentThreadId(); }
+lkl_thread_t ThreadSelf() {if(!threadIdentity)threadIdentity=nextThreadIdentity.fetch_add(1);return threadIdentity;}
 int ThreadEqual(lkl_thread_t a, lkl_thread_t b) { return a == b; }
 void* ThreadStack(uint64_t* size)
 {
@@ -131,17 +149,35 @@ void* ThreadStack(uint64_t* size)
     *size = high - low;
     return reinterpret_cast<void*>(low);
 }
+void CALLBACK TlsDestroy(void* opaque)
+{
+    std::unique_ptr<LklTlsValue> value(static_cast<LklTlsValue*>(opaque));if(!value)return;
+    const auto state=value->state;const auto data=value->data;const auto owner=value->thread;
+    // FlsFree invokes callbacks for OTHER threads in the deleting thread.
+    // pthread_key_delete, which the LKL host API models, must not do this.
+    if(!state->active.load())return;
+    if(owner!=GetCurrentThreadId()){Print("LKL TLS foreign-thread destructor rejected\n",43);return;}
+    FlsSetValue(state->key,nullptr);value.reset();
+    if(data && state->destructor)state->destructor(data);
+}
 lkl_tls_key* TlsAlloc(void (*destructor)(void*))
 {
     auto key = new(std::nothrow) lkl_tls_key;
     if (!key) return nullptr;
-    key->key = FlsAlloc(destructor);
-    if (key->key == FLS_OUT_OF_INDEXES) { delete key; return nullptr; }
+    try{key->state=std::make_shared<LklTlsState>();}catch(...){delete key;return nullptr;}key->state->destructor=destructor;
+    key->state->key = FlsAlloc(TlsDestroy);
+    if (key->state->key == FLS_OUT_OF_INDEXES) { delete key; return nullptr; }
     return key;
 }
-void TlsFree(lkl_tls_key* key) { FlsSetValue(key->key, nullptr); FlsFree(key->key); delete key; }
-int TlsSet(lkl_tls_key* key, void* data) { return FlsSetValue(key->key, data) ? 0 : -1; }
-void* TlsGet(lkl_tls_key* key) { return FlsGetValue(key->key); }
+void TlsFree(lkl_tls_key* key) {key->state->active.store(false);FlsFree(key->state->key);delete key;}
+int TlsSet(lkl_tls_key* key, void* data) {
+    const auto index=key->state->key;auto value=static_cast<LklTlsValue*>(FlsGetValue(index));
+    if(!data){if(!FlsSetValue(index,nullptr))return -1;delete value;return 0;}
+    if(value){value->data=data;return 0;}
+    value=new(std::nothrow) LklTlsValue{key->state,data,GetCurrentThreadId()};if(!value)return -1;
+    if(!FlsSetValue(index,value)){delete value;return -1;}return 0;
+}
+void* TlsGet(lkl_tls_key* key) {const auto value=static_cast<LklTlsValue*>(FlsGetValue(key->state->key));return value?value->data:nullptr;}
 void* MemAlloc(uint64_t size) { return std::malloc(static_cast<std::size_t>(size)); }
 void MemFree(void* memory) { std::free(memory); }
 void* PageAlloc(uint64_t size) { return VirtualAllocFromApp(nullptr, static_cast<SIZE_T>(size), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
@@ -187,6 +223,13 @@ int IoAccess(const volatile void*, void*, int, int) { return -1; }
 void* Copy(void* dest, const void* source, uint64_t size) { return std::memcpy(dest, source, static_cast<std::size_t>(size)); }
 void* Move(void* dest, const void* source, uint64_t size) { return std::memmove(dest, source, static_cast<std::size_t>(size)); }
 void* Fill(void* dest, int byte, uint64_t size) { return std::memset(dest, byte, static_cast<std::size_t>(size)); }
+}
+void ResetKernelTtySignals(){std::lock_guard<std::mutex> lock(ttySignalMutex);ttySignals.fill(0);ttyPending=0;}
+bool TakeKernelTtySignal(unsigned& pty,unsigned& signal){
+    if(!ttyPending.load())return false;
+    std::lock_guard<std::mutex> lock(ttySignalMutex);
+    for(unsigned i=0;i<ttySignals.size();++i)if(ttySignals[i]){pty=i;signal=1;while(!(ttySignals[i]&(1ULL<<(signal-1))))++signal;ttySignals[i]&=~(1ULL<<(signal-1));if(!ttySignals[i])--ttyPending;return true;}
+    return false;
 }
 lkl_host_operations* HostOperations()
 {

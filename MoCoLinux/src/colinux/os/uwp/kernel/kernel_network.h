@@ -128,14 +128,28 @@ inline bool KernelSyscalls::Network(const X64SyscallFrame& frame,UserAddressSpac
     std::vector<unsigned char> bytes(total?total:1);std::size_t at=0;
     for(const auto& v:vectors) {const auto n=static_cast<std::size_t>(v.length);if(n && (!memory.CopyIn(bytes.data()+at,v.address,n) || (receive && !memory.CopyOut(v.address,bytes.data()+at,n)))){result=-14;return true;}at+=n;}
     std::uint32_t messageFlags=0;
-    if(receive)result=socket->Receive(bytes.data(),total,flags,address,messageFlags);
-    else result=socket->Send(bytes.data(),total,flags,address.size?&address:nullptr);
-    if(result==-11)result=WaitNetwork(slot,receive?1:4,socket,(flags&0x40)!=0);
+    bool accumulated=false;
+    if(receive && (flags&0x100)) {
+        ReceiveShape shape;for(const auto& v:vectors)shape.targets.push_back({v.address,v.length});
+        shape.name=outputAddress;shape.nameCapacity=addressCapacity;shape.lengthPointer=outputAddress?outputLength:0;
+        if(message){shape.headerAddress=frame.rsi;std::memcpy(&shape.header,&header,sizeof header);}
+        ReceiveMeta meta;
+        auto probe=[&](unsigned char* data,std::size_t size,unsigned probeFlags,ReceiveMeta& out){
+            HostAddress from;std::uint32_t outputFlags=0;
+            const auto n=(probeFlags&2)?socket->PeekAll(data,size,probeFlags,from,outputFlags):socket->Receive(data,size,probeFlags,from,outputFlags);
+            if(n>=0){std::copy(from.bytes.begin(),from.bytes.end(),out.name.begin());out.nameLength=from.size;out.flags=outputFlags;}return n;
+        };
+        accumulated=ReceiveAll(slot,IoDescriptor(slot),static_cast<unsigned>(flags),bytes.data(),total,shape,meta,probe,result);
+        if(accumulated && result>=0){std::copy_n(meta.name.begin(),address.bytes.size(),address.bytes.begin());address.size=meta.nameLength;messageFlags=meta.flags;}
+    }
+    if(receive && !accumulated)result=socket->Receive(bytes.data(),total,flags&~0x100,address,messageFlags);
+    else if(send)result=socket->Send(bytes.data(),total,flags,address.size?&address:nullptr);
+    if(result==-11 && !accumulated)result=WaitNetwork(slot,receive?1:4,socket,(flags&0x40)!=0);
     if(send && result==-32 && !(flags&0x4000))process_.QueueSignal(13,process_.ProcessId(),process_.uid,0);
     RefreshHostEdges(identity,result==-11?(receive?0x41u:0x104u):0);
     if(result<0 || send)return true;
     auto left=(std::min)(total,static_cast<std::size_t>(result));at=0;
-    for(const auto& v:vectors){const auto n=(std::min)(static_cast<std::size_t>(v.length),left);if(n && !memory.CopyOut(v.address,bytes.data()+at,n)){result=-14;return true;}at+=n;left-=n;if(!left)break;}
+    if(!(accumulated && (flags&0x20)))for(const auto& v:vectors){const auto n=(std::min)(static_cast<std::size_t>(v.length),left);if(n && !memory.CopyOut(v.address,bytes.data()+at,n)){result=-14;return true;}at+=n;left-=n;if(!left)break;}
     if(message) {if(header.name){const auto n=(std::min)(address.size,header.nameLength);if(n && !memory.CopyOut(header.name,address.bytes.data(),n)){result=-14;return true;}header.nameLength=address.size;}header.controlLength=0;header.flags=messageFlags;if(!memory.CopyOut(frame.rsi,&header,sizeof header))result=-14;}
     else if(outputAddress && !copyAddress(address,outputAddress,outputLength,addressCapacity))result=-14;
     return true;

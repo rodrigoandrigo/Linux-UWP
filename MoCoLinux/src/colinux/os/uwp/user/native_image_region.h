@@ -63,6 +63,7 @@ public:
     using Image=NativeRegion::Image;
     void* Base() const { return reinterpret_cast<void*>(base_); }
     std::size_t Size() const { return size_; }
+    const std::vector<Access>& ProcAccess()const {return access_;}
     std::uint32_t LastError() const { return error_; }
     bool SealRead(std::uint64_t address,std::uint64_t bytes) {
         if(address%4096 || !bytes || bytes>UINT64_MAX-4095 || address<base_) return false;

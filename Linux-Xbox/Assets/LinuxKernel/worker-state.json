@@ -1,0 +1,24 @@
+{
+  "Schema": "moco-worker-state-v1",
+  "WorkerStateSeparated": true,
+  "Tls": true,
+  "Signals": true,
+  "ExceptionRouter": true,
+  "PrivateTrampolines": true,
+  "RouterSlots": 2,
+  "GuestParallelEnabled": true,
+  "Sources": [
+    {
+      "Path": "native_worker_context.h",
+      "Sha256": "25B8322A67934E405E624378DE6B92BFD1AEC71E60830D191FD5E4A1D4828A37"
+    },
+    {
+      "Path": "native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "native_entry_x64.asm",
+      "Sha256": "43A4A607E7401ECFF870F76272B09ED49304EE1AD2EB3F4E869F3280042AAED5"
+    }
+  ]
+}

@@ -1,0 +1,3 @@
+$ErrorActionPreference='Stop'
+$p=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'));$u="$p/../MoCoLinux/src/colinux/os/uwp"
+[pscustomobject]@{Schema='moco-shared-vm-services-v1';SharedOwnership=$true;WorkerParking=$true;GlobalServiceSerialization=$true;MaxReaders=2;NestedServices=$true;GuestParallelEnabled=$false;LockOrder='park reader -> global recursive services -> exclusive VM; reverse before guest resume';Sources=@('user/native_worker_context.h','user/native_service_gate.h','user/native_elf.cpp','kernel/kernel_syscalls.cpp','kernel/kernel_syscalls.h'|ForEach-Object{[pscustomobject]@{Path=$_;Sha256=(Get-FileHash "$u/$_").Hash}})}|ConvertTo-Json -Depth 5|Set-Content "$p/Assets/LinuxKernel/shared-vm-services.json"

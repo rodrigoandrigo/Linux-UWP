@@ -5,6 +5,7 @@
 namespace moco { namespace uwp {
 // Shared by every scheduler bookkeeping array. Tasks are allocated on demand.
 constexpr std::size_t NativeTaskLimit=64;
+constexpr unsigned NativeSyscallQuantum=32;
 constexpr std::uint64_t NativeSnapshotBudget=512ULL*1024*1024;
 inline bool NativeSnapshotFits(std::uint64_t resident,std::uint64_t additional) {
     return resident<=NativeSnapshotBudget && additional<=NativeSnapshotBudget-resident;

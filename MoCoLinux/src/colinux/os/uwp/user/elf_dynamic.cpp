@@ -43,7 +43,7 @@ struct Object {
     std::uint64_t Tag(std::int64_t n) const { const auto it=tags.find(n); return it==tags.end()?0:it->second; }
 };
 Object Parse(const ProfiledElf& image,bool raw=false) {
-    Need(image.bytes.size()>=64 && image.bytes.size()<=16*1024*1024 && image.sites.size()<=128);
+    Need(image.bytes.size()>=64 && image.bytes.size()<=16*1024*1024 && image.sites.size()<=8192);
     Object o; o.image=image; o.header=At<Ehdr>(image.bytes,0); const auto& h=o.header;
     const unsigned char magic[]={0x7f,'E','L','F',2,1,1};
     Need(!std::memcmp(h.ident,magic,7) && h.machine==62 && h.version==1 && h.ehsize==64 && h.phentsize==56 && h.phnum && h.phnum<=128);
@@ -308,7 +308,7 @@ std::int64_t LinkProfiledModules(const ProfiledElf& main,const std::string& path
             Need(s.ph.offset+s.bytes.size()<=Budget,-12); linked.bytes.resize(static_cast<std::size_t>(s.ph.offset)); linked.bytes.insert(linked.bytes.end(),s.bytes.begin(),s.bytes.end()); Put(linked.bytes,120+i*56,s.ph);
         }
         for(const auto& o:objects) for(auto site:o.image.sites) linked.sites.push_back(o.bias+site);
-        Need(!linked.sites.empty() && linked.sites.size()<=2048); std::sort(linked.sites.begin(),linked.sites.end());
+        Need(!linked.sites.empty() && linked.sites.size()<=8192); std::sort(linked.sites.begin(),linked.sites.end());
         StagedElf staged; const auto result=StageElf(linked.bytes.data(),linked.bytes.size(),staged); if(result) throw static_cast<int>(result);
         output=std::move(linked); return 0;
     } catch(int error) { return error; } catch(const std::bad_alloc&) { return -12; } catch(const std::out_of_range&) { return -8; }

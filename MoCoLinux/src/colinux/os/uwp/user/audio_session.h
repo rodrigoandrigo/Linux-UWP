@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <vector>
+#include "backend_capabilities.h"
 namespace moco { namespace uwp {
 class AudioEndpoint {
 public:
@@ -13,12 +14,13 @@ public:
 // Closing the last open description still releases its voice immediately.
 class AudioSession final {
 public:
+    unsigned Available() {std::lock_guard<std::mutex> lock(mutex_);unsigned active=0;for(const auto& weak:endpoints_)if(!weak.expired())++active;return active<capabilities::AudioStreams?capabilities::AudioStreams-active:0;}
     bool Attach(const std::shared_ptr<AudioEndpoint>& endpoint) {
         std::lock_guard<std::mutex> lock(mutex_);
         for(auto it=endpoints_.begin();it!=endpoints_.end();) {
             if(it->expired())it=endpoints_.erase(it);else ++it;
         }
-        if(endpoints_.size()>=8)return false;
+        if(endpoints_.size()>=capabilities::AudioStreams)return false;
         endpoint->Suspend(paused_);endpoints_.push_back(endpoint);return true;
     }
     void Suspend(bool paused) {

@@ -1,0 +1,37 @@
+{
+  "Schema": "moco-d3d12-shaders-v1",
+  "Bytecode": "DXBC",
+  "MaxShaderBytes": 1048576,
+  "Stages": [
+    "vertex",
+    "pixel",
+    "compute"
+  ],
+  "SharedTexture": true,
+  "SharedFence": true,
+  "DirectPresentationCpuMap": false,
+  "DrawVertices": "configurable",
+  "DispatchGroups": "configurable",
+  "Sources": [
+    {
+      "Name": "d3d12_bridge.h",
+      "Sha256": "4EA7476ABB997292E8825043D9838345CFE1C530C4F56B310C4C09AE8E1D42F4"
+    },
+    {
+      "Name": "bridge_shaders.hlsl",
+      "Sha256": "ABE8F590B5C049FAACC2B248F8DCD5B8C9E9FA12F89F0612740A279DBC2E92E3"
+    },
+    {
+      "Name": "bridge_vs.h",
+      "Sha256": "A3074FEBA3EC86C9C2B003DAD9CD47B2EFB9F65279A9E3E5055760B3F759B581"
+    },
+    {
+      "Name": "bridge_ps.h",
+      "Sha256": "F165D8306A159353156D7E4C23817ABA38493F5A09AB4FEB897B9B19FF688C96"
+    },
+    {
+      "Name": "bridge_cs.h",
+      "Sha256": "759C60CCC11A9650E55348CC2AC18D8C99BC8A47FE9A27150C0FCB5C20F5D9DC"
+    }
+  ]
+}

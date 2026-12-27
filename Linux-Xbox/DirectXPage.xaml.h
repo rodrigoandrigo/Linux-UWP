@@ -1,4 +1,4 @@
-//
+﻿//
 // DirectXPage.xaml.h
 // Declaração da classe DirectXPage.
 //
@@ -10,6 +10,7 @@
 #include "Common\DeviceResources.h"
 #include "Linux_XboxMain.h"
 #include <atomic>
+#include "../MoCoLinux/src/colinux/os/uwp/kernel/distribution_catalog.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/console_session.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/console_commands.h"
 #include "../MoCoLinux/src/colinux/os/uwp/user/pointer_boundary.h"
@@ -28,6 +29,9 @@ namespace Linux_Xbox
 		void RequestKernelBoot();
         void RequestXboxAcceptance(Platform::String^ nonce,bool persistence);
         void RequestM7Probe();
+        void RequestElf32Probe();
+        void RequestM41Probe();
+        bool TryCollectM41();
         void RequestLifecycleAcceptance();
         void RequestSessionRecovery();
         void TryAutomaticRecovery();
@@ -44,8 +48,11 @@ namespace Linux_Xbox
 		void LoadInternalState(Windows::Foundation::Collections::IPropertySet^ state);
 
 	private:
+        void OnUsbScanClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnAcceptancePersistenceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnM41Click(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
+        void OnElf32Click(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnM7Click(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnRecoveryClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
         void OnLifecycleAcceptanceClick(Platform::Object^,Windows::UI::Xaml::RoutedEventArgs^);
@@ -69,6 +76,7 @@ namespace Linux_Xbox
         bool m_dashboardCollectionShown=false;
         bool m_lifecycleSuspended=false;
         void OnSessionClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
+        void OnDistributionClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnWaylandClick(Platform::Object^, Windows::UI::Xaml::RoutedEventArgs^);
         void OnPointerWheel(Platform::Object^, Windows::UI::Core::PointerEventArgs^);
         void OnGuestActivated(Windows::UI::Core::CoreWindow^, Windows::UI::Core::WindowActivatedEventArgs^);
@@ -81,6 +89,13 @@ namespace Linux_Xbox
         std::wstring m_terminalTranscript;
         unsigned m_terminalTestTicks = 0;
         bool m_terminalValidation = false;
+        bool m_distributionSession = false;
+        bool m_distributionConsole = false;
+        std::vector<moco::uwp::kernel::DistributionEntry> m_distributions;
+        moco::uwp::kernel::DistributionEntry m_selectedDistribution;
+        void LoadDistributions();
+        void OnDistributionChanged(Platform::Object^, Windows::UI::Xaml::Controls::SelectionChangedEventArgs^);
+
         bool m_terminalTestClicks = false;
         bool m_terminalPersistenceCheck = false;
         std::string m_terminalImportName;

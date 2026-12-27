@@ -101,16 +101,12 @@ inline bool KernelSyscalls::Notifications(const X64SyscallFrame& frame,UserAddre
     }
     std::vector<std::array<unsigned char,128>> records;
     std::vector<unsigned> consumed;
-    auto pending=process_.pending&identity->signal->mask;
-    auto group=process_.groupPending?*process_.groupPending&identity->signal->mask:0;
-    while((pending || group) && records.size()<capacity/128) {
-        const bool directed=pending!=0;auto& queue=directed?pending:group;unsigned signal=1;
-        while(!(queue&NativeProcessState::Bit(signal)))++signal;
-        queue&=~NativeProcessState::Bit(signal);
-        const auto info=directed || !process_.groupSignalInfo?process_.signalInfo[signal-1]:(*process_.groupSignalInfo)[signal-1];
-        std::array<unsigned char,128> record{};
-        std::memcpy(record.data(),&signal,4);std::memcpy(record.data()+8,&info.code,4);
-        std::memcpy(record.data()+12,&info.pid,4);std::memcpy(record.data()+16,&info.uid,4);std::memcpy(record.data()+40,&info.status,4);
+    const auto batch=process_.PendingBatch(identity->signal->mask,capacity/128);
+    for(const auto& event:batch){const auto signal=event.signal;const auto& info=event.info;const auto abi=info.Abi(signal);std::array<unsigned char,128> record{};
+        std::memcpy(record.data(),abi.data(),12);std::memcpy(record.data()+12,&info.pid,4);std::memcpy(record.data()+16,&info.uid,4);
+        if(signal==17&&info.code>0)std::memcpy(record.data()+40,&info.status,4);
+        else {std::memcpy(record.data()+44,&info.value,4);std::memcpy(record.data()+48,&info.value,8);}
+        if(info.code>0&&(signal==4||signal==5||signal==7||signal==8||signal==11))std::memcpy(record.data()+72,&info.address,8);
         records.push_back(record);consumed.push_back(signal);
     }
     if(records.empty()) {

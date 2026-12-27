@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 param([switch]$NoBuildDependencies)
 $ErrorActionPreference='Stop'
 $project=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -44,5 +44,5 @@ Copy-Item (Join-Path $programs 'graphics-sources.lock.json') (Join-Path $output 
 $manifest=@(Get-ChildItem $output -File | Where-Object Name -ne 'build.json' | ForEach-Object {
  [pscustomobject]@{Name=$_.Name;Bytes=$_.Length;Sha256=(Get-FileHash $_.FullName -Algorithm SHA256).Hash}
 })
-[pscustomobject]@{Renderer='libweston-10.0.1/Pixman-0.42.2';Target='x86_64-linux-musl';Files=$manifest} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $output 'build.json')
+[pscustomobject]@{Renderer='libweston-10.0.1/UWP-D3D11-Direct2D';FallbackRenderer='Pixman-0.42.2';GpuSceneVersion=1;Target='x86_64-linux-musl';Files=$manifest} | ConvertTo-Json -Depth 4 | Set-Content (Join-Path $output 'build.json')
 Write-Output "Graphics bundle: $output"

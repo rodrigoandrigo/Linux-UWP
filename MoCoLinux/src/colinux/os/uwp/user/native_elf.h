@@ -9,6 +9,7 @@ struct NativeElfResult {
     std::uint64_t syscallCount = 0;
     std::uint64_t resumeCount = 0;
     std::uint64_t yieldCount = 0;
+    std::uint64_t preemptionCount = 0;
     std::uint64_t tlsRecoveries = 0;
     std::uint64_t softwareTlsInstructions = 0;
     std::uint64_t execCount = 0;
@@ -25,8 +26,8 @@ struct NativeElfArguments {
     std::uint16_t auxPhnum=0;
     std::string execPath;
 };
-// EXPERIMENTAL, trusted profiled programs only. Cooperative native processes use
-// one dedicated Windows worker with separate committed Linux stacks. Not a sandbox or Linux kernel. syscallSites must be
+// EXPERIMENTAL, trusted profiled programs only. Native processes use up to two
+// Windows workers and timed execute revocation with separate Linux stacks. Not a sandbox or Linux kernel. syscallSites must be
 // exact instruction addresses from the matching linked image, never a scan.
 NativeElfResult RunTrustedStaticElf(const void* bytes, std::size_t size,
     const std::uint64_t* syscallSites, std::size_t siteCount, UserDevices& devices, UserSyscallBackend* backend = nullptr,

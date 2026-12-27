@@ -89,7 +89,7 @@ int main(int argc,char **argv)
                     else strcpy(reply,"ERR persistence");
                 } else if(!strncmp(request,"OPEN ",5) && request[5]=='/' && strlen(request+5)<sizeof document && !strchr(request,'\n')) {
                     strcpy(document,request+5); ++revision; strcpy(reply,"OK opening"); send(control,"FOCUS editor",12,MSG_NOSIGNAL);
-                } else if(!strcmp(request,"LAUNCH editor") || !strcmp(request,"LAUNCH terminal") || !strcmp(request,"LAUNCH files") || !strcmp(request,"LOGOUT")) {
+                } else if(!strcmp(request,"LAUNCH editor") || !strcmp(request,"LAUNCH terminal") || !strcmp(request,"LAUNCH files") || !strcmp(request,"LAUNCH foot") || !strcmp(request,"LOGOUT")) {
                     if(send(control,request,size,MSG_NOSIGNAL)==size) strcpy(reply,"OK requested");
                 } else if(!strcmp(request,"RESTART")) { strcpy(reply,"OK restart"); crash=1; }
                 else if(!strncmp(request,"NOTIFY ",7) && !strchr(request,'\n')) { strcpy(reply,"OK notified"); printf("sessiond: notification %s\n",request+7); }

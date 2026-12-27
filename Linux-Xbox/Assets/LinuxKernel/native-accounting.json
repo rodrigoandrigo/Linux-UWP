@@ -1,0 +1,91 @@
+{
+  "Schema": "moco-native-accounting-v1",
+  "Milestone": "M27",
+  "Namespace": "/proc",
+  "Descriptors": [
+    "fd",
+    "fdinfo",
+    "cwd",
+    "root"
+  ],
+  "Maps": true,
+  "NativeTablesAuthoritative": true,
+  "ResourceSnapshots": "on demand, immutable in FUSE worker",
+  "PathIdentity": "LKL fget_raw and d_path, including renamed or unlinked objects",
+  "DescriptorFlags": "native descriptor CLOEXEC plus open description flags",
+  "FileOffset": "real open description position",
+  "MagicOpen": "existing regular files, directories and pipes; independent open description",
+  "MagicOpenLimit": "O_CREAT, O_EXCL and O_TRUNC unsupported; synthetic host/anon handles cannot be reopened",
+  "MapsIdentity": "ELF and mapping anchors, current protection and presence, shared/private, offsets and inode",
+  "Wait4Rusage": true,
+  "Getrusage": [
+    "RUSAGE_SELF",
+    "RUSAGE_THREAD",
+    "RUSAGE_CHILDREN"
+  ],
+  "Times": true,
+  "RusageAbiBytes": 144,
+  "ClockTicks": 100,
+  "Cpu": "native worker time in 100ns units, synchronous syscall emulation included; utime combined, stime zero",
+  "PeakRss": "high water of logical guest region backing and present pages in KiB, not Windows working set",
+  "ContextSwitches": "cooperative executor yields; involuntary switches unavailable",
+  "UnavailableCounters": [
+    "guest minor and major faults",
+    "block I/O",
+    "swaps",
+    "message counters",
+    "hardware involuntary context switches"
+  ],
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "KernelDispatcherSha256": "7D4E3980E92F5604DA91E5DA49CBB0CD12DF36A4218557F2C311A15FE348C04D",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_proc.h",
+      "Sha256": "8E09D8223E37FDC6A62458C701AFA11F65158D2037DACE69B7EA72384997D135"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_proc_types.h",
+      "Sha256": "802494DF3D2D7BBFD99A3F349D52490310D63463223D185F8364A3CBFEC2AC17"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_proc_maps.h",
+      "Sha256": "26D0021A07172EA37B3E80D34B2230C0220BB04DF1D4A10E45B34A2D82DE5E8F"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_mappings.h",
+      "Sha256": "6AA7303CAFEC148045324A4ECF071B35B43BA7B965C530C7618AFA871C12385A"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_region.h",
+      "Sha256": "6B440425D99F7B59B5A841ABB3113332B8849F83A769B6AE5B22D4395ED91FDC"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_image_region.h",
+      "Sha256": "6BBB793C5A571CC5AD814A1EE9B91C0C77DD8B732883C1615D0BAA2FB9FA126D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_syscalls.h",
+      "Sha256": "A7CE049596FF7438E133FDB7BA2741A4B05AFCF024D549F3D03A9E9F4415CED2"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_address_space.h",
+      "Sha256": "08255A3E408C9D69323078A2E0F9EF7C489974A19676D1F29CB1C8A3C179AE33"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_native_patches.py",
+      "Sha256": "393AB2E9B6E9AD655181E0F20824FF095F8AB352A96AB7F66B10EE27AA7274E6"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "Schema": "moco-drm-kms-v1",
+  "Milestone": "M18",
+  "Node": "/dev/dri/card0",
+  "VirtualKms": true,
+  "KernelDrmCore": false,
+  "PhysicalGpuAccess": false,
+  "LegacyModeset": true,
+  "DumbSharedMappings": true,
+  "GpuPresentation": "existing D3D11/Direct2D scene pipeline",
+  "Mode": "1280x720",
+  "PixelFormat": "XRGB8888",
+  "MaxBuffersPerFile": 16,
+  "MaxBufferBytes": 67108864,
+  "SoftwareFlipEvents": true,
+  "HardwareVblank": false,
+  "Atomic": true,
+  "GemNameSharing": true,
+  "Prime": false,
+  "RenderNode": false,
+  "CpuNoHandoffRelease": true,
+  "CpuShutdownGateGuard": true,
+  "CpuInvariantRetained": true,
+  "CpuMountOptionsPage": true,
+  "CpuSchedSourceSha256": "4FFFEEB06F469A9FC1DD29279F9CEB7019973F8C93FAA9C06F475130CEA69975",
+  "CpuSourceSha256": "53E599BAFB9372E413008AF720739869EB796B9DF9ED867720D9B43412C1ABEC",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_drm.cpp",
+      "Sha256": "15AFFC7F4510401072A8820BABFB51EBC9B94ED8FA82AAA5D361C8671B030144"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_drm.h",
+      "Sha256": "6F2EBA8508E1025E45FD143F040F20A907E1E255BCB3E9C7D108ADE08A3EB1EA"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/drm_abi.h",
+      "Sha256": "0293E2D0EC247B7FE6B32E1866BE8BE6DEE0E71AED753D05A7F40F54BB1F5591"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_drm.h",
+      "Sha256": "B6DC8C843D33E05AA76C4FEB27509C26F3685A8A396929179FD58E83FAD0C9A8"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_devices.cpp",
+      "Sha256": "B372800E97F77F2BA8D6F2AB657517C554C2A71049E5E967E749413F6C079000"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/user_devices.h",
+      "Sha256": "CBB4801414F819D79AD08D1AD3510A08265BC2A39DBE874D33423804CB85C29D"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_native_patches.py",
+      "Sha256": "393AB2E9B6E9AD655181E0F20824FF095F8AB352A96AB7F66B10EE27AA7274E6"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/lkl_host.cpp",
+      "Sha256": "6BF5EBBE7E49564DF4F667F6AF4A9EDB08CACFD6BA19952AC6892432BDC44B2D"
+    }
+  ]
+}

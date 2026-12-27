@@ -5,7 +5,8 @@
 #include "diagnostic_log.h"
 
 namespace moco { namespace uwp {
-UserDevices::UserDevices() : pixels_(std::size_t(Width) * Height, 0xff000000) {}
+UserDevices::UserDevices() : pixels_(std::size_t(Width) * Height, 0xff000000) {
+    graphics_.reset(new GpuCompositor);}
 std::int64_t UserDevices::ConsoleRead(UserAddressSpace& memory, std::uint64_t address, std::size_t count)
 {
     if (!count) return 0;
@@ -83,7 +84,7 @@ bool UserDevices::PopInput(HostInput& input)
     return true;
 }
 bool UserDevices::WritePixels(unsigned x, unsigned y, unsigned width, unsigned height,
-    const void* source, std::size_t sourceBytes, std::size_t pitch)
+    const void* source, std::size_t sourceBytes, std::size_t pitch,std::uint64_t owner)
 {
     if (!source || !width || !height || x >= Width || y >= Height ||
         width > Width - x || height > Height - y || pitch < std::size_t(width) * 4) return false;
@@ -91,16 +92,30 @@ bool UserDevices::WritePixels(unsigned x, unsigned y, unsigned width, unsigned h
     // Division avoids overflow for a malicious row pitch.
     if (sourceBytes < row || (height > 1 && pitch > (sourceBytes - row) / (height - 1))) return false;
     std::lock_guard<std::mutex> lock(mutex_);
+    if(gpuActive_){graphics_->Clear();gpuActive_=false;gpuOwner_=0;gpuReadbackGeneration_=0;}
+    gpuOwner_=owner;
     const auto bytes = static_cast<const unsigned char*>(source);
     for (unsigned i = 0; i < height; ++i)
         std::memcpy(pixels_.data() + std::size_t(y + i) * Width + x, bytes + std::size_t(i) * pitch, row);
     ++generation_;
     return true;
 }
+bool UserDevices::ImportTexture(void* handle,void* fence,std::uint64_t ready,std::uint64_t released,std::uint64_t owner){std::lock_guard<std::mutex> lock(mutex_);if(!graphics_->ImportTexture(handle,fence,ready,released))return false;gpuActive_=true;gpuOwner_=owner;++generation_;return true;}
+bool UserDevices::SubmitScene(const GpuScene& scene) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if(!graphics_->Submit(scene))return false;
+    gpuActive_=true;gpuOwner_=scene.owner;++generation_;return true;
+}
+bool UserDevices::ReleaseScene(std::uint64_t owner){std::lock_guard<std::mutex> lock(mutex_);if(gpuOwner_!=owner)return false;if(gpuActive_)graphics_->Clear();gpuActive_=false;gpuOwner_=0;gpuReadbackGeneration_=0;std::fill(pixels_.begin(),pixels_.end(),0xff000000);++generation_;return true;}
+bool UserDevices::HasGpuScene() const {std::lock_guard<std::mutex> lock(mutex_);return gpuActive_;}
 bool UserDevices::Snapshot(std::uint64_t& generation, std::vector<std::uint32_t>& pixels) const
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (generation == generation_) return false;
+    if(gpuActive_ && gpuReadbackGeneration_!=generation_) {
+        if(!graphics_->Snapshot(pixels_))return false;
+        gpuReadbackGeneration_=generation_;
+    }
     pixels = pixels_;
     generation = generation_;
     return true;

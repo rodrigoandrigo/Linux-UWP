@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 set -euo pipefail
 export PATH=/usr/bin:/ucrt64/bin:$PATH
+export SOURCE_DATE_EPOCH=1731456000
+export TZ=UTC
 root=$(cygpath -u "${MOCO_BUSYBOX_ROOT:?}")
 source="$root/.native-kernel/busybox-source"
 tools="$root/.native-kernel/busybox-tools"
@@ -33,22 +35,16 @@ for tool in nm strip objdump; do
     chmod +x "$tools/$tool"
 done
 cd "$source"
-if [ ! -f .config ]; then make -s HOSTCC=gcc allnoconfig > ../busybox-config.log 2>&1; fi
+config="$programs/busybox_m26.config"
 changed=no
-# Applets executed by ash must re-exec the packaged binary, not /proc/self/exe.
-if ! grep -q '^CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"$' .config; then
-    sed -i 's|^CONFIG_BUSYBOX_EXEC_PATH=.*|CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"|' .config
-    changed=yes
-fi
-for option in BUSYBOX STATIC LFS SHOW_USAGE LS FEATURE_LS_TIMESTAMPS FEATURE_LS_FILETYPES FEATURE_LS_RECURSIVE FEATURE_LS_SORTFILES FEATURE_LS_USERNAME CAT ECHO UNAME PWD WC HEAD TRUE FALSE KILL ASH ASH_ECHO ASH_PRINTF ASH_TEST ASH_GETOPTS FEATURE_SH_MATH FEATURE_SH_MATH_64 FEATURE_SH_STANDALONE FEATURE_SH_NOFORK; do
-    if grep -q "^# CONFIG_${option} is not set$" .config; then
-        sed -i "s/^# CONFIG_${option} is not set$/CONFIG_${option}=y/" .config
-        changed=yes
-    fi
-done
+reference=$(sha256sum "$config" | cut -d' ' -f1)
+reference="$reference:$SOURCE_DATE_EPOCH:$TZ"
+actual=$(sha256sum .config 2>/dev/null | cut -d' ' -f1 || true)
+if [ "$(cat .moco-config-state 2>/dev/null || true)" != "$reference $actual" ]; then cp "$config" .config; changed=yes; fi
 if [ "$changed" = yes ] || [ ! -f include/autoconf.h ] || [ .config -nt include/autoconf.h ]; then
     make -s HOSTCC=gcc oldconfig < /dev/null >> ../busybox-config.log 2>&1
 fi
+printf '%s %s\n' "$reference" "$(sha256sum .config | cut -d' ' -f1)" > .moco-config-state
 make -j8 busybox HOSTCC=gcc CC="$tools/cc" AR="$root/.native-kernel/build-musl/llvm-ar" \
     NM="$tools/nm" STRIP="$tools/strip" OBJDUMP="$tools/objdump" SKIP_STRIP=y \
     > ../busybox-build.log 2>&1 || { tail -n 28 ../busybox-build.log; exit 1; }

@@ -1,0 +1,50 @@
+{
+  "Schema": "moco-receive-waitall-v1",
+  "Milestone": "M33",
+  "Recv": true,
+  "Recvmsg": true,
+  "UnixStreams": true,
+  "TcpIPv4": true,
+  "TcpIPv6": true,
+  "Peek": true,
+  "PartialSignals": true,
+  "ReceiveTimeout": true,
+  "AncillaryBoundary": true,
+  "PinnedDescription": true,
+  "Execution": "existing cooperative scheduler and descriptor pins; nonblocking probes, no host blocking recv",
+  "Completion": "requested capacity, EOF, socket error, ancillary/record boundary, caught signal or fixed receive deadline",
+  "Nonblocking": "O_NONBLOCK and MSG_DONTWAIT take priority",
+  "Datagrams": "WAITALL ignored; one record, no merging",
+  "Signals": "partial bytes first; SA_RESTART before data only when no receive timeout",
+  "Timeout": "existing host SO_RCVTIMEO plus LKL SO_RCVTIMEO/NEW; fixed deadline, EAGAIN before data, partial count after data",
+  "PeekSemantics": "LKL queue peek; bounded read-ahead on shared HostSocket retains bytes for later readers and observes FIN behind data",
+  "Ancillary": "existing SCM_RIGHTS translation; return at control boundary, no suspended received descriptors",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_network.h",
+      "Sha256": "0FE4605A469CD1C74FC46F2BBEE1ED7A4953ED00250BC1E056F7A5E3E46517E1"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_network.cpp",
+      "Sha256": "73F7F0CEC8EEA79E7B3B6B6E3604A6AB0A04EA92CA9FB079EAF44BB7497EB3FC"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/host_network.h",
+      "Sha256": "C6DEB8B89AEA4722AF3A1FC975B3ADF4F434B35E30E7FE3EC281F90D9521B68B"
+    }
+  ],
+  "Limits": [
+    "existing 1 MiB transfer, 1024 vectors, 64 native task and descriptor limits",
+    "cooperative host timing, not hard real-time scheduling",
+    "urgent data and error queue retain their existing non-WAITALL paths",
+    "Xbox/AppContainer acceptance pending"
+  ]
+}

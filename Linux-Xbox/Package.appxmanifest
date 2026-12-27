@@ -40,6 +40,37 @@
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png"/>
         <uap:SplashScreen Image="Assets\SplashScreen.png" />
       </uap:VisualElements>
+      <Extensions>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="linux-external-files">
+            <uap:DisplayName>Linux external files</uap:DisplayName>
+            <uap:SupportedFileTypes>
+              <uap:FileType>.txt</uap:FileType>
+              <uap:FileType>.json</uap:FileType>
+              <uap:FileType>.jsonl</uap:FileType>
+              <uap:FileType>.cfg</uap:FileType>
+              <uap:FileType>.conf</uap:FileType>
+              <uap:FileType>.log</uap:FileType>
+              <uap:FileType>.sh</uap:FileType>
+              <uap:FileType>.elf</uap:FileType>
+              <uap:FileType>.moco</uap:FileType>
+              <uap:FileType>.moco-tmp</uap:FileType>
+              <uap:FileType>.so</uap:FileType>
+              <uap:FileType>.img</uap:FileType>
+              <uap:FileType>.raw</uap:FileType>
+              <uap:FileType>.bin</uap:FileType>
+              <uap:FileType>.png</uap:FileType>
+              <uap:FileType>.jpg</uap:FileType>
+              <uap:FileType>.jpeg</uap:FileType>
+              <uap:FileType>.bmp</uap:FileType>
+              <uap:FileType>.pdf</uap:FileType>
+              <uap:FileType>.zip</uap:FileType>
+              <uap:FileType>.tar</uap:FileType>
+              <uap:FileType>.gz</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+      </Extensions>
     </Application>
   </Applications>
 

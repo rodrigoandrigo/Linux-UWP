@@ -36,6 +36,35 @@ def headless(text):
         weston_compositor_exit(ec);
 ''',1)
 patch(weston/'libweston/backend-headless/headless.c',headless)
+# Reuse the upstream SHM importer, paint order, clipping and transforms. The
+# GPU path bypasses Pixman's repaint and full-frame copy when negotiated.
+import shutil
+programs=Path(__file__).parent
+shutil.copyfile(programs.parent/'graphics_transport.h',weston/'libweston/moco_graphics_transport.h')
+api=(programs/'weston_gpu_api.h').read_text().replace('"../graphics_transport.h"','"moco_graphics_transport.h"')
+(weston/'libweston/moco_gpu_api.h').write_text(api)
+shutil.copyfile(programs/'weston_gpu_export.h',weston/'libweston/moco_gpu_export.h')
+def gpu_importer(text):
+    text=text.replace('#include "color.h"','#include "color.h"\n#include "moco_gpu_api.h"\n#include <libweston/plugin-registry.h>')
+    anchor='\tstruct pixman_output_state *po = get_output_state(output);\n\tpixman_image_t *out_buf;'
+    text=text.replace(anchor,anchor+'\n    const struct moco_gpu_api *gpu=weston_plugin_api_get(output->compositor,"moco-uwp-gpu-v1",sizeof *gpu);\n    if(gpu){if(format!=PIXMAN_a8r8g8b8 && format!=PIXMAN_x8r8g8b8)return -1;return gpu->read_pixels(pixels,x,y,width,height,gpu->data);}')
+    text=text.replace('struct pixman_surface_state {','struct pixman_surface_state {\n    struct wl_list moco_link;\n    uint64_t moco_id,moco_revision,moco_exported;\n    int moco_solid;float moco_color[4];')
+    text=text.replace('struct weston_renderer base;','struct weston_renderer base;\n    struct wl_list moco_surfaces;uint64_t moco_next,moco_serial;')
+    text=text.replace('\tsurface->renderer_state = ps;','\tps->moco_id=++pr->moco_next;ps->moco_revision=1;wl_list_insert(pr->moco_surfaces.prev,&ps->moco_link);\n\tsurface->renderer_state = ps;')
+    text=text.replace('\twl_list_remove(&ps->surface_destroy_listener.link);','\twl_list_remove(&ps->moco_link);\n\twl_list_remove(&ps->surface_destroy_listener.link);')
+    text=text.replace('\twl_signal_init(&renderer->destroy_signal);','\twl_list_init(&renderer->moco_surfaces);\n\twl_signal_init(&renderer->destroy_signal);')
+    text=text.replace('\t/* No-op for pixman renderer */','\tif(pixman_region32_not_empty(&surface->damage))++get_surface_state(surface)->moco_revision;')
+    anchor='\tweston_buffer_reference(&ps->buffer_ref, buffer);'
+    text=text.replace(anchor,'\tps->moco_solid=0;++ps->moco_revision;\n'+anchor)
+    anchor='\tcolor.red = red * 0xffff;'
+    text=text.replace(anchor,'\tps->moco_solid=1;++ps->moco_revision;ps->moco_color[0]=red;ps->moco_color[1]=green;ps->moco_color[2]=blue;ps->moco_color[3]=alpha;\n'+anchor)
+    anchor='static void\npixman_renderer_repaint_output'
+    text=text.replace(anchor,'#include "moco_gpu_export.h"\n\n'+anchor)
+    anchor='\tassert(output->from_blend_to_output_by_backend ||'
+    text=text.replace(anchor,'\tif(moco_gpu_repaint(output)){po->hw_extra_damage=NULL;wl_signal_emit(&output->frame_signal,output_damage);return;}\n\n'+anchor)
+    return text
+patch(weston/'libweston/pixman-renderer.c',gpu_importer)
+
 def shm(text):
     anchor='static pthread_once_t wl_shm_sigbus_once'
     at=text.index(anchor)

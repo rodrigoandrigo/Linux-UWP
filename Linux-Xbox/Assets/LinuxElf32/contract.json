@@ -1,0 +1,78 @@
+{
+  "Schema": "moco-elf32-probe-contract-v1",
+  "Milestone": "M40",
+  "ExactFixtureOnly": true,
+  "NativeArithmetic": true,
+  "NativeGsOffsetCanary": true,
+  "Workers": 2,
+  "LowAddressRegions": true,
+  "WriteXorExecute": true,
+  "ExistingNativeRegionAndUnwindRouter": true,
+  "GsBaseModified": false,
+  "LinuxI386Ready": false,
+  "LinuxGsTcbConfigured": false,
+  "I386ExceptionRecoveryValidated": false,
+  "FaultInjectionMode": "x64-only",
+  "MachineEmulation": false,
+  "KernelBooted": false,
+  "DisksModified": false,
+  "Report": "elf32-probe.json",
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/elf32_probe.h",
+      "Sha256": "600A8209ADD14C98EBBD38AD6D05EA0502F7EB3FC4627B32A850D3F400759919"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/elf32_probe_x64.asm",
+      "Sha256": "137109B7606E0E27E764AECFBAF726B30DA098A731401779F4EDF7B9133500F7"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/elf32_probe.S",
+      "Sha256": "4CF38A335DFE7C59128FF9D08F2C4C186C7FF78D24AC36A9BA36BBF8469F5CA6"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/elf32_probe_image.h",
+      "Sha256": "7AA75EAFBC09EF8D0219B9A1B4B3B7E6765778D3B2AC07458C595090D0E8C6F2"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_boot_probe.cpp",
+      "Sha256": "ADC64F9208F9CDF0CE8846100A5A61AA8A6EDDDF8263EA9AF06FE48B68C5A341"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/build-host.cmd",
+      "Sha256": "F42E51B8C66D3C0A65AADFFAFABBC369940C89AA583DADA5BD007CECA80B5689"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml",
+      "Sha256": "FFDFA0F335D7773B30ECDF54F8BB74A9DD521FC72F91AA995F4A24F3EAC6C457"
+    },
+    {
+      "Path": "Linux-Xbox/DirectXPage.xaml.h",
+      "Sha256": "7E5178BE3262A1F06D090A24BC3C6267AAE943A90163E0953C0741B2A8B5C692"
+    },
+    {
+      "Path": "Linux-Xbox/XboxAcceptance.cpp",
+      "Sha256": "2343A2010007EBB5D7ADA7E917749A8A0D27D493376B80635E2C2EB0AA9FFE00"
+    },
+    {
+      "Path": "Linux-Xbox/App.xaml.cpp",
+      "Sha256": "98FF5B43A1877A4336FD5C5A4951FD8BF6FFF503FB2912439B32B6FCC2458473"
+    },
+    {
+      "Path": "Linux-Xbox/Linux-Xbox.vcxproj",
+      "Sha256": "7BBCF35D88B67FBCFDF24B58B264E974D5684B26133FFC70759E8F38C4E15D85"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-Elf32Probe.py",
+      "Sha256": "4485C072B56858AAE0C6B1FB85310B01D4F7085010FC06D8AD299061C639820A"
+    },
+    {
+      "Path": "Linux-Xbox/tools/m6_package_audit.py",
+      "Sha256": "021564D981030F3DABCCACC0E0E327374F2B8A35DCC46BE80B0755124D4EF3DF"
+    },
+    {
+      "Path": "Linux-Xbox/tools/validate_elf32_report.py",
+      "Sha256": "13AA6D70F7C11A052F0A707B7FB3E146D5D73092C74942A5D7BE4A0B1ADF48E7"
+    }
+  ]
+}

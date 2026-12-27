@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory=$true)][string]$ElfPath,
     [string]$OutputPath,
+    [switch]$AllSyscalls,
     [string]$LlvmBin = 'C:\Program Files\LLVM\bin',
     [string]$SiteSymbolPattern = '^moco_[A-Za-z0-9_]+_site$'
 )
@@ -31,8 +32,9 @@ $fsSites=@($disassembly | ForEach-Object {
   ([Convert]::ToUInt64($Matches[1],16) -bor $fsTag)
  }
 })
+if($AllSyscalls){$sites+=@($disassembly|ForEach-Object{if($_ -match '^\s*([0-9a-fA-F]+):\s+(?:[0-9a-fA-F]{2}\s+)+syscall\s*$'){[Convert]::ToUInt64($Matches[1],16)}})}
 $sites=@(@($sites)+@($fsSites) | Sort-Object -Unique)
-if ($sites.Count -gt 128) { throw 'Expected at most 128 explicit syscall-site symbols.' }
+if ($sites.Count -gt 8192) { throw 'Expected at most 8192 exact syscall/FS instruction sites.' }
 $phoff = [BitConverter]::ToUInt64($bytes,32)
 $phsize = [BitConverter]::ToUInt16($bytes,54)
 $phcount = [BitConverter]::ToUInt16($bytes,56)

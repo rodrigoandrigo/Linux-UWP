@@ -108,6 +108,8 @@ struct HostSocket::Impl {
     int connectError=0,socketError=0,lastNativeError=0;HostAddress peer;
     std::deque<std::shared_ptr<DnsJob>> jobs;
     std::vector<unsigned char> dnsInput,dnsOutput;std::size_t dnsRead=0;
+    // Shared by dup/fork aliases through HostSocket, like a socket receive queue.
+    std::vector<unsigned char> lookahead;bool fillingPeek=false;int peekError=0;
     Impl(){++sockets;}
     ~Impl(){for(const auto& job:jobs)job->Cancel();if(handle!=INVALID_SOCKET)closesocket(handle);--sockets;}
     void ProbeConnect() {
@@ -189,6 +191,8 @@ std::uint32_t HostSocket::Poll(std::uint32_t events) {
         }
     }
     if(!impl_->jobs.empty() && impl_->jobs.front()->done.load(std::memory_order_acquire))ready|=1|0x40;
+    if(!impl_->lookahead.empty())ready|=1|0x40;
+    if(impl_->peekError)ready|=8;
     if(impl_->eof)ready|=1|0x40|0x2000;if(impl_->socketError)ready|=8;
     return ready&(events|0x38);
 }
@@ -217,6 +221,12 @@ std::int64_t HostSocket::Send(const unsigned char* data,std::size_t size,int fla
 }
 std::int64_t HostSocket::Receive(unsigned char* data,std::size_t size,int flags,HostAddress& remote,std::uint32_t& messageFlags) {
     if(flags&~0x62)return -95;messageFlags=0;
+    if(!impl_->fillingPeek && !impl_->lookahead.empty()) {
+        const auto n=(std::min)(size,impl_->lookahead.size());if(n)std::memcpy(data,impl_->lookahead.data(),n);
+        if(!(flags&2))impl_->lookahead.erase(impl_->lookahead.begin(),impl_->lookahead.begin()+n);
+        Name(true,remote);return static_cast<std::int64_t>(n);
+    }
+    if(!impl_->fillingPeek && impl_->peekError){const auto error=impl_->peekError;impl_->peekError=0;return error;}
     if(impl_->dnsTcp) {
         if(impl_->dnsOutput.empty()) {
             if(impl_->jobs.empty() || !impl_->jobs.front()->done.load(std::memory_order_acquire))return impl_->eof?0:-11;
@@ -240,10 +250,26 @@ std::int64_t HostSocket::Receive(unsigned char* data,std::size_t size,int flags,
     if(type==1 && !remote.size) {const auto error=Name(true,remote);if(error && received)return error;}
     return type==2 && (flags&0x20)?(std::max)(static_cast<std::int64_t>(available),static_cast<std::int64_t>(received)):received;
 }
+std::int64_t HostSocket::PeekAll(unsigned char* data,std::size_t size,int flags,HostAddress& remote,std::uint32_t& messageFlags) {
+    if(type!=1 || !size || (flags&~0x62))return Receive(data,size,flags,remote,messageFlags);
+    // Winsock cannot report FIN behind still-peeked bytes reliably. Read ahead
+    // into the existing socket object, retaining bytes for every later reader.
+    impl_->lookahead.reserve(size);std::array<unsigned char,65536> chunk{};
+    while(impl_->lookahead.size()<size && !impl_->eof && !impl_->peekError) {
+        struct PeekGuard {bool& value;explicit PeekGuard(bool& v):value(v){value=true;}~PeekGuard(){value=false;}} guard(impl_->fillingPeek);
+        const auto n=Receive(chunk.data(),(std::min)(chunk.size(),size-impl_->lookahead.size()),flags&~2,remote,messageFlags);
+        impl_->fillingPeek=false;
+        if(n>0)impl_->lookahead.insert(impl_->lookahead.end(),chunk.begin(),chunk.begin()+static_cast<std::size_t>(n));
+        else {if(n<0 && n!=-11)impl_->peekError=static_cast<int>(n);break;}
+    }
+    if(impl_->lookahead.empty())return impl_->peekError?impl_->peekError:impl_->eof?0:-11;
+    return Receive(data,size,flags|2,remote,messageFlags);
+}
 std::int64_t HostSocket::Available(std::uint32_t& bytes) {
-    if(impl_->dnsTcp && !impl_->dnsOutput.empty()){bytes=static_cast<std::uint32_t>(impl_->dnsOutput.size()-impl_->dnsRead);return 0;}
-    if(!impl_->jobs.empty() && impl_->jobs.front()->done.load(std::memory_order_acquire)){bytes=static_cast<std::uint32_t>(impl_->jobs.front()->Reply(impl_->dnsTcp).size()+(impl_->dnsTcp?2:0));return 0;}
-    u_long value=0;if(ioctlsocket(impl_->handle,FIONREAD,&value))return Failed();bytes=value;return 0;
+    if(impl_->dnsTcp && !impl_->dnsOutput.empty()){bytes=static_cast<std::uint32_t>(impl_->dnsOutput.size()-impl_->dnsRead+impl_->lookahead.size());return 0;}
+    if(!impl_->jobs.empty() && impl_->jobs.front()->done.load(std::memory_order_acquire)){bytes=static_cast<std::uint32_t>(impl_->jobs.front()->Reply(impl_->dnsTcp).size()+(impl_->dnsTcp?2:0)+impl_->lookahead.size());return 0;}
+    if(impl_->dnsTcp){bytes=static_cast<std::uint32_t>(impl_->lookahead.size());return 0;}
+    u_long value=0;if(ioctlsocket(impl_->handle,FIONREAD,&value))return Failed();bytes=static_cast<std::uint32_t>((std::min)(std::uint64_t(value)+impl_->lookahead.size(),std::uint64_t(UINT32_MAX)));return 0;
 }
 namespace {
 bool SocketOption(int level,int name,int& nativeLevel,int& nativeName) {

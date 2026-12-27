@@ -28,6 +28,7 @@ Linux_XboxMain::Linux_XboxMain(const std::shared_ptr<DX::DeviceResources>& devic
 {
 	// Registre-se para ser notificado se o Dispositivo for perdido ou recriado
 	m_deviceResources->RegisterDeviceNotify(this);
+    m_guestDevices.Graphics().Attach(m_deviceResources->GetD3DDevice());
 
 	// TODO: substitua isso pela inicialização do conteúdo de seu aplicativo.
 
@@ -49,6 +50,7 @@ Linux_XboxMain::~Linux_XboxMain()
 // Atualiza o estado do aplicativo quando o tamanho da janela muda (por exemplo: alteração da orientação do dispositivo)
 void Linux_XboxMain::CreateWindowSizeDependentResources() 
 {
+    m_guestDevices.Graphics().Attach(m_deviceResources->GetD3DDevice());
 	// TODO: substitua isso pela inicialização dependente do tamanho do conteúdo de seu aplicativo.
 }
 
@@ -146,6 +148,7 @@ bool Linux_XboxMain::Render()
 void Linux_XboxMain::OnDeviceLost()
 {
     moco::uwp::TraceProcess("graphics.device.lost");
+    m_guestDevices.Graphics().Attach(nullptr);
 	m_framebufferPresenter.Reset();
 }
 

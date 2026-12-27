@@ -133,8 +133,8 @@ int main(int argc,char **argv) {
     CHECK(pthread_mutex_lock(&lock)==0);
     while(ready!=2) CHECK(pthread_cond_wait(&condition,&lock)==0);
     CHECK(tids[0]!=tids[1]);
-    errno=0; CHECK(syscall(SYS_fork)==-1 && errno==EOPNOTSUPP);
-    errno=0; CHECK(syscall(SYS_execve,"/missing",0,0)==-1 && errno==EOPNOTSUPP);
+    pid_t forked=syscall(SYS_fork);CHECK(forked>=0);if(!forked)_exit(0);int fork_status;CHECK(waitpid(forked,&fork_status,0)==forked&&WIFEXITED(fork_status)&&!WEXITSTATUS(fork_status));CHECK(child_signals==1);child_signals=0;
+    errno=0; CHECK(syscall(SYS_execve,"/missing",0,0)==-1 && errno==ENOENT);
     errno=0; CHECK(syscall(SYS_clone,0x10900,0x10000,0,0,0)==-1 && errno==EFAULT);
     errno=0; CHECK(syscall(SYS_clone,0x10000,0,0,0,0)==-1 && errno==EINVAL);
     CHECK(syscall(SYS_tgkill,process,tids[0],SIGUSR1)==0);

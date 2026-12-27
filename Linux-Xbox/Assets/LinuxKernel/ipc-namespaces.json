@@ -1,0 +1,106 @@
+{
+  "Schema": "moco-ipc-namespaces-v1",
+  "Milestone": "M30",
+  "IpcNamespaces": true,
+  "SigevThread": true,
+  "MultithreadForkExec": true,
+  "Syscalls": [
+    "unshare(CLONE_NEWIPC)",
+    "clone(CLONE_NEWIPC)",
+    "setns(fd, CLONE_NEWIPC or zero)"
+  ],
+  "NamespaceHandles": "real LKL nsproxy and nsfs file references",
+  "NamespacePaths": [
+    "/proc/self/ns/ipc",
+    "/proc/thread-self/ns/ipc",
+    "/proc/<native-pid>/ns/ipc"
+  ],
+  "Isolated": [
+    "System V keys and ids",
+    "SysV metadata/SEM_UNDO wait accounting",
+    "POSIX queue names"
+  ],
+  "Retained": [
+    "inherited open queue descriptors",
+    "existing SHM attachments with original namespace references"
+  ],
+  "UnshareUndo": "detaches native undo list; applies on last reference in its original namespace",
+  "ThreadNotification": "Linux netlink cookie ABI, M29 native queue transitions and waiters",
+  "CookieBytes": 32,
+  "CallbackBackend": "musl pthread_create/join with existing TLS, scheduler and futex",
+  "CallbackReaper": "one joinable helper per notifying process; completed workers joined and released",
+  "CallbackAttributes": true,
+  "CallbackRearm": true,
+  "ThreadCancellationCookies": true,
+  "KernelObjectSha256": "51F25589EE5104B7DFDF5284FBC5CBFB982C1E522B3A5FACBFFD2F704857092F",
+  "SharedMuslSha256": "D0B2FDEDA82B70C17560EB215506D923465EB08010D377F1CF818CF912832CEB",
+  "StaticMuslSha256": "96FB10EA352D20AC94C76A056341F99192EB7023F41A8A81387C2A4F1354F50C",
+  "Limitations": [
+    "native API exposes only IPC namespaces; no user/PID/network/mount namespace creation",
+    "namespace paths accept canonical absolute paths; IPC namespace directory listing is not added",
+    "SIGEV_THREAD keeps one collector thread; child helper state reset by musl fork hooks",
+    "callback workers are internally joinable and automatically collected; general pthread_detach is unchanged",
+    "cooperative execution and existing task/queue/memory limits",
+    "kernel diagnostic proc tables retain LKL task PIDs"
+  ],
+  "KernelSources": [
+    {
+      "Path": "ipc/namespace.c",
+      "Sha256": "BDA193E440F5F0BE7F0693D29592A143E9DA3CD9FFF8A4971AB8857A1DD04D9C"
+    },
+    {
+      "Path": "ipc/mqueue.c",
+      "Sha256": "1A5E303A19AD39B9C49F5C6304988F4C9E5D6F07808EF5D44D08098FA89237B5"
+    },
+    {
+      "Path": "kernel/nsproxy.c",
+      "Sha256": "18B12E1CC16DBE67C73C4B9C66F9C910A1C9385AE6EEF19BF6A49DB118D4E880"
+    },
+    {
+      "Path": "arch/lkl/kernel/syscalls.c",
+      "Sha256": "7D4E3980E92F5604DA91E5DA49CBB0CD12DF36A4218557F2C311A15FE348C04D"
+    }
+  ],
+  "Sources": [
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_ipc.h",
+      "Sha256": "43D6B44076CE92727EDBCEA720744F391E59A42EE8E0C81D99314313BFFD40E0"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_ipc_namespace.h",
+      "Sha256": "5DF82D8BF7DC3F77F8704FDFA45C3D9E425AD5E4B036073BDD4185C50C23C10C"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.h",
+      "Sha256": "87C3888139A3B29EE1C125D91106D15214C2B2F66A12474CA3ABA763B03BEABE"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/kernel_syscalls.cpp",
+      "Sha256": "A9C448227A6BE520629CE2195A2D17E359FE83B8C495839EBD2BEC7F41A23D6E"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_native_patches.py",
+      "Sha256": "393AB2E9B6E9AD655181E0F20824FF095F8AB352A96AB7F66B10EE27AA7274E6"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/apply_ipc_namespace_patches.py",
+      "Sha256": "3EBE3D99D7E9931B9788E47D27FD1ECD603615B83278F804CF92091C72965C23"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/kernel/build_kernel.sh",
+      "Sha256": "438A67A6CFC50DF96F839EB7242677762FF89E0627398F29CA0615B268E0F9A3"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/native_elf.cpp",
+      "Sha256": "5BDA6B0753B8B130218BB334B595BC94386FD1E122C9898DC377A8B850A55C39"
+    },
+    {
+      "Path": "MoCoLinux/src/colinux/os/uwp/user/programs/moco_mq_notify.c",
+      "Sha256": "7A9FA91BA4ACDE3469DB35910F31B73C244343D93946D9D098D147F637EB5C7F"
+    },
+    {
+      "Path": "Linux-Xbox/tools/Build-LinuxLibc.ps1",
+      "Sha256": "5782B388AB62396D6A671F909B884E812648808CA393B65AFE8EE369EDC14341"
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "Schema": "moco-elf32-fixture-v1",
+  "Machine": 3,
+  "Class": 1,
+  "Bytes": 4520,
+  "Sha256": "B7410104CEC643F07AD8F7A5EFF839462855CBABDC2479024614858C600C177F",
+  "Symbols": {
+    "probe32_entry": 4096,
+    "probe32_tls": 4130,
+    "probe64_return": 4167
+  },
+  "MachineEmulation": false,
+  "LinuxSyscalls": false,
+  "OriginalDistributionCode": false
+}
